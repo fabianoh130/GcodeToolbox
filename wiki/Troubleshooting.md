@@ -83,7 +83,7 @@ Cause:
 - External DXF parser script did not load.
 
 Fix:
-- Reload page and verify internet access/script loading.
+- Reload the page and check that the `vendor` folder is next to `index.html`.
 
 ### "Failed to parse DXF..." / "Error processing DXF..."
 

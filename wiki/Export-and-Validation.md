@@ -49,3 +49,18 @@ Before real cutting:
 ## Regenerate After Changes
 
 If settings are changed after generation, regenerate before export to ensure preview and output are current.
+
+## Check Before Download
+
+After generating, the app simulates the job and checks:
+
+| Check | Needs |
+| --- | --- |
+| Rapid moves (G0) through material | Nothing |
+| Cutting below the stock | Stock thickness |
+| Shape fits on the stock | Stock length and width |
+| Job fits the machine | Machine travel in Machine settings |
+
+Downloading or copying with errors asks for confirmation.
+
+The check does not know about clamps, the tool holder, or pre-drilled holes for thread milling. It does not replace a simulator or a dry run.

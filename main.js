@@ -1,7 +1,7 @@
 // main.js - G-code generator voor eenvoudige 2D-vormen
 
 /** App-versie (header + cache-busters in index.html). */
-const APP_VERSION = "4.4.6";
+const APP_VERSION = "4.5.0";
 
 /**
  * Conceptuele enumeraties (stringwaarden in de praktijk).
@@ -147,7 +147,7 @@ function getEngravingToolDiameterMm(shape, contourType, letterMode) {
 
 /** Gravure: altijd plunge — ramp laat een zichtbare streep achter op smalle lijnen. */
 function effectiveEntryMethod(shape, contourType, letterMode, entryMethod) {
-  return isEngravingContourMode(shape, contourType, letterMode)
+  return isEngravingContourMode(shape, contourType, letterMode) || letterMode === "vcarve"
     ? EntryMethod.PLUNGE
     : (entryMethod || EntryMethod.PLUNGE);
 }
@@ -522,7 +522,8 @@ const UNIT_LABEL_KEYS = [
   "form.threadMajorDiameter", "form.threadPitch", "form.threadHoleDiameter", "form.threadMillingDepth",
   "form.side", "form.width", "form.height", "form.roundedCornerRadius", "form.hexagonHeight", "form.majorAxis", "form.minorAxis", "form.letterSize",
   "form.tabInterval", "form.tabWidth", "form.tabHeight",
-  "form.toolDiameter", "form.totalDepth", "form.stepdown", "form.feedrate", "form.safeHeight", "form.leadInAbove", "form.zOffset", "form.originOffsetX", "form.originOffsetY", "form.finishingPassOverlap",
+  "form.toolDiameter", "form.totalDepth", "form.stepdown", "form.feedrate", "form.safeHeight", "form.leadInAbove", "form.stockThickness", "form.stockLength", "form.stockWidth", "form.copiesGap", "form.vBitTip",
+  "machine.sizeX", "machine.sizeY", "machine.sizeZ", "machine.maxFeed", "tools.diameter", "tools.tip", "tools.chip", "tools.stepdown", "form.zOffset", "form.originOffsetX", "form.originOffsetY", "form.finishingPassOverlap",
 ];
 
 function applyTranslations() {
@@ -855,6 +856,91 @@ function pathCommandsToContours(path) {
  * @param {string} dxfString - ruwe DXF-tekst
  * @returns {{ x: number, y: number, z: number }[][]}
  */
+/** Meldingen van de laatste import (overgeslagen entiteiten, open lijnen). */
+let importWarnings = [];
+
+/**
+ * Boog/ellips als punten, tegen de klok in van start naar end (radialen).
+ */
+function sampleDxfEllipseArc(center, majorX, majorY, ratio, start, end) {
+  const r = Math.hypot(majorX, majorY);
+  if (!(r > 0)) return [];
+  let span = (end - start) % (2 * Math.PI);
+  if (span <= 1e-9) span += 2 * Math.PI;
+  const n = Math.max(4, Math.ceil((span / (2 * Math.PI)) * segmentsForCircleRadius(r)));
+  const points = [];
+  for (let i = 0; i <= n; i++) {
+    const a = start + (i / n) * span;
+    points.push({
+      x: Number(center.x) + majorX * Math.cos(a) - majorY * ratio * Math.sin(a),
+      y: Number(center.y) + majorY * Math.cos(a) + majorX * ratio * Math.sin(a),
+      z: 0,
+    });
+  }
+  if (Math.abs(span - 2 * Math.PI) < 1e-9) points[n] = { ...points[0] };
+  return points;
+}
+
+/** (LW)POLYLINE met bulges omzetten naar punten. */
+function dxfPolylineToPoints(vertices, closed) {
+  const verts = vertices
+    .map((v) => ({ x: Number(v.x), y: Number(v.y), bulge: Number(v.bulge) || 0 }))
+    .filter((v) => Number.isFinite(v.x) && Number.isFinite(v.y));
+  if (verts.length < 2) return [];
+  const points = [{ x: verts[0].x, y: verts[0].y, z: 0 }];
+  const segmentCount = closed ? verts.length : verts.length - 1;
+  for (let i = 0; i < segmentCount; i++) {
+    const a = verts[i];
+    const b = verts[(i + 1) % verts.length];
+    const chord = Math.hypot(b.x - a.x, b.y - a.y);
+    if (Math.abs(a.bulge) > 1e-9 && chord > 1e-9) {
+      // bulge = tan(hoek / 4); positief = tegen de klok in
+      const sweep = 4 * Math.atan(a.bulge);
+      const h = (chord / 2) / Math.tan(sweep / 2);
+      const cx = (a.x + b.x) / 2 - ((b.y - a.y) / chord) * h;
+      const cy = (a.y + b.y) / 2 + ((b.x - a.x) / chord) * h;
+      const r = Math.hypot(a.x - cx, a.y - cy);
+      const startAngle = Math.atan2(a.y - cy, a.x - cx);
+      const n = Math.max(4, Math.ceil((Math.abs(sweep) / (2 * Math.PI)) * segmentsForCircleRadius(r)));
+      for (let k = 1; k < n; k++) {
+        const angle = startAngle + (k / n) * sweep;
+        points.push({ x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle), z: 0 });
+      }
+    }
+    if (chord > 1e-9) points.push({ x: b.x, y: b.y, z: 0 });
+  }
+  return points;
+}
+
+/** SPLINE (niet-rationale B-spline) bemonsteren met De Boor. */
+function sampleDxfSpline(ent) {
+  const ctrl = ent.controlPoints || [];
+  const knots = ent.knotValues || [];
+  const degree = ent.degreeOfSplineCurve || 3;
+  // De parser geeft geen gewichten door: rationale splines niet stilletjes verkeerd tekenen.
+  if (ent.rational || ctrl.length <= degree || knots.length !== ctrl.length + degree + 1) return [];
+  const points = [];
+  for (let span = degree; span < ctrl.length; span++) {
+    if (knots[span + 1] - knots[span] < 1e-12) continue;
+    const steps = 24;
+    for (let i = points.length ? 1 : 0; i <= steps; i++) {
+      const u = knots[span] + (i / steps) * (knots[span + 1] - knots[span]);
+      const d = [];
+      for (let j = 0; j <= degree; j++) d.push({ x: ctrl[span - degree + j].x, y: ctrl[span - degree + j].y });
+      for (let r = 1; r <= degree; r++) {
+        for (let j = degree; j >= r; j--) {
+          const lo = knots[span - degree + j];
+          const hi = knots[span + 1 + j - r];
+          const alpha = hi > lo ? (u - lo) / (hi - lo) : 0;
+          d[j] = { x: (1 - alpha) * d[j - 1].x + alpha * d[j].x, y: (1 - alpha) * d[j - 1].y + alpha * d[j].y };
+        }
+      }
+      points.push({ x: d[degree].x, y: d[degree].y, z: 0 });
+    }
+  }
+  return points;
+}
+
 function parseDxfToContours(dxfString) {
   const DxfParserClass = typeof DxfParser !== "undefined" ? DxfParser : (typeof window !== "undefined" && window.DxfParser);
   if (!DxfParserClass) {
@@ -872,101 +958,48 @@ function parseDxfToContours(dxfString) {
   }
   /** @type {{ x: number, y: number, z: number }[][]} */
   const contours = [];
+  const skippedTypes = new Set();
+  // $INSUNITS: 1 = inch, 2 = voet, 5 = cm, 6 = m; mm of onbekend = 1:1.
+  const unitScale = { 1: 25.4, 2: 304.8, 5: 10, 6: 1000 }[dxf.header?.$INSUNITS] ?? 1;
 
   for (const ent of dxf.entities) {
     const type = (ent.type || "").toUpperCase();
+    /** @type {{ x: number, y: number, z: number }[]} */
+    let contour = [];
     if (type === "CIRCLE" && ent.center != null && Number.isFinite(ent.radius)) {
-      const cx = Number(ent.center.x) || 0;
-      const cy = Number(ent.center.y) || 0;
-      const r = Math.abs(Number(ent.radius)) || 0;
-      const n = segmentsForCircleRadius(r);
-      const contour = [];
-      for (let i = 0; i <= n; i++) {
-        const t = (i / n) * 2 * Math.PI;
-        contour.push({ x: cx + r * Math.cos(t), y: cy + r * Math.sin(t), z: 0 });
-      }
-      if (contour.length >= 3) contours.push(contour);
+      contour = sampleDxfEllipseArc(ent.center, Math.abs(ent.radius), 0, 1, 0, 2 * Math.PI);
     } else if (type === "ARC" && ent.center != null && Number.isFinite(ent.radius)) {
-      const cx = Number(ent.center.x) || 0;
-      const cy = Number(ent.center.y) || 0;
-      const r = Math.abs(Number(ent.radius)) || 0;
-      let start = Number(ent.startAngle);
-      let end = Number(ent.endAngle);
-      if (!Number.isFinite(start)) start = 0;
-      if (!Number.isFinite(end)) end = start + 2 * Math.PI;
-      const n = Math.max(4, Math.min(120, Math.ceil((Math.abs(end - start) / (2 * Math.PI)) * 32)));
-      const contour = [];
-      for (let i = 0; i <= n; i++) {
-        const t = start + (i / n) * (end - start);
-        contour.push({ x: cx + r * Math.cos(t), y: cy + r * Math.sin(t), z: 0 });
-      }
-      if (contour.length >= 3) contours.push(contour);
-    } else if (type === "LWPOLYLINE" && ent.vertices && Array.isArray(ent.vertices) && ent.vertices.length >= 2) {
-      const contour = [];
-      const verts = ent.vertices;
-      for (let i = 0; i < verts.length; i++) {
-        const v = verts[i];
-        const x = Number(v.x);
-        const y = Number(v.y);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-        const bulge = Number(v.bulge);
-        contour.push({ x, y, z: 0 });
-        const nextIdx = i + 1 < verts.length ? i + 1 : (ent.closed === true || ent.shape === true ? 0 : -1);
-        if (Number.isFinite(bulge) && Math.abs(bulge) > 1e-9 && nextIdx >= 0) {
-          const nextV = verts[nextIdx];
-          const nx = Number(nextV.x);
-          const ny = Number(nextV.y);
-          if (Number.isFinite(nx) && Number.isFinite(ny)) {
-            const chord = Math.sqrt((nx - x) * (nx - x) + (ny - y) * (ny - y));
-            if (chord > 1e-9) {
-              const sag = (bulge * chord) / 2;
-              const perpX = -(ny - y);
-              const perpY = nx - x;
-              const len = Math.sqrt(perpX * perpX + perpY * perpY) || 1e-9;
-              const r = (chord * chord) / (8 * Math.abs(sag)) + Math.abs(sag) / 2;
-              const a = Math.sqrt(Math.max(0, r * r - (chord * chord) / 4));
-              const midX = (x + nx) / 2;
-              const midY = (y + ny) / 2;
-              const cx = midX + (perpX / len) * Math.sign(bulge) * a;
-              const cy = midY + (perpY / len) * Math.sign(bulge) * a;
-              const startAng = Math.atan2(y - cy, x - cx);
-              const endAng = Math.atan2(ny - cy, nx - cx);
-              let span = endAng - startAng;
-              if ((bulge > 0 && span < 0) || (bulge < 0 && span > 0)) span += bulge > 0 ? 2 * Math.PI : -2 * Math.PI;
-              const n = Math.max(4, Math.min(64, Math.ceil((Math.abs(span) / (2 * Math.PI)) * segmentsForCircleRadius(r))));
-              for (let k = 1; k < n; k++) {
-                const t = startAng + (k / n) * span;
-                contour.push({ x: cx + r * Math.cos(t), y: cy + r * Math.sin(t), z: 0 });
-              }
-            }
-          }
-        }
-      }
-      const closed = !!(ent.shape === true || ent.closed === true) ||
-        (contour.length >= 3 && Math.hypot(contour[contour.length - 1].x - contour[0].x, contour[contour.length - 1].y - contour[0].y) < 1e-6);
-      if (closed && contour.length >= 3) {
-        if (Math.hypot(contour[contour.length - 1].x - contour[0].x, contour[contour.length - 1].y - contour[0].y) >= 1e-6) {
-          contour.push({ ...contour[0], z: 0 });
-        }
-        contours.push(contour);
-      }
-    } else if (type === "LINE" && ent.vertices && Array.isArray(ent.vertices) && ent.vertices.length >= 2) {
-      const v0 = ent.vertices[0];
-      const v1 = ent.vertices[1];
-      const x0 = Number(v0.x);
-      const y0 = Number(v0.y);
-      const x1 = Number(v1.x);
-      const y1 = Number(v1.y);
-      if (Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1) &&
-          Math.hypot(x1 - x0, y1 - y0) > 1e-9) {
-        contours.push([
-          { x: x0, y: y0, z: 0 },
-          { x: x1, y: y1, z: 0 },
-        ]);
-      }
+      const start = Number.isFinite(ent.startAngle) ? ent.startAngle : 0;
+      const end = Number.isFinite(ent.endAngle) ? ent.endAngle : start + 2 * Math.PI;
+      contour = sampleDxfEllipseArc(ent.center, Math.abs(ent.radius), 0, 1, start, end);
+    } else if (type === "ELLIPSE" && ent.center != null && ent.majorAxisEndPoint) {
+      const start = Number.isFinite(ent.startAngle) ? ent.startAngle : 0;
+      const end = Number.isFinite(ent.endAngle) ? ent.endAngle : start + 2 * Math.PI;
+      contour = sampleDxfEllipseArc(
+        ent.center, ent.majorAxisEndPoint.x, ent.majorAxisEndPoint.y, Number(ent.axisRatio) || 1, start, end
+      );
+    } else if ((type === "LWPOLYLINE" || type === "POLYLINE") && Array.isArray(ent.vertices)
+      && !ent.is3dPolygonMesh && !ent.isPolyfaceMesh) {
+      contour = dxfPolylineToPoints(ent.vertices.filter((v) => !v.splineControlPoint), ent.shape === true || ent.closed === true);
+    } else if (type === "SPLINE") {
+      contour = sampleDxfSpline(ent);
+    } else if (type === "LINE" && Array.isArray(ent.vertices) && ent.vertices.length >= 2) {
+      contour = ent.vertices.slice(0, 2).map((v) => ({ x: Number(v.x), y: Number(v.y), z: 0 }));
     }
+    // Gespiegelde entiteiten (extrusierichting 0,0,-1): X omdraaien.
+    const extrusionZ = ent.extrusionDirection?.z ?? ent.extrusionDirectionZ;
+    const flip = Number(extrusionZ) < 0 && type !== "ELLIPSE" && type !== "SPLINE" && type !== "LINE" ? -1 : 1;
+    contour = contour
+      .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map((p) => ({ x: p.x * unitScale * flip, y: p.y * unitScale, z: 0 }));
+    if (contour.length >= 2) contours.push(contour);
+    else skippedTypes.add(type);
   }
-  return finalizeImportContours(contours);
+  const ignorable = ["TEXT", "MTEXT", "DIMENSION", "POINT", "ATTDEF", "VIEWPORT"];
+  const skipped = [...skippedTypes].filter((type) => !ignorable.includes(type));
+  const result = finalizeImportContours(contours);
+  if (skipped.length > 0) importWarnings.push(t("warning.dxfSkipped", { types: skipped.join(", ") }));
+  return result;
 }
 
 /**
@@ -976,13 +1009,25 @@ function parseDxfToContours(dxfString) {
  */
 function finalizeImportContours(contours) {
   if (!contours || contours.length === 0) return contours;
-  const closedContours = contours.filter((c) => c.length >= 3 &&
-    Math.hypot(c[c.length - 1].x - c[0].x, c[c.length - 1].y - c[0].y) < 1e-6);
-  const lineSegments = contours.filter((c) => c.length === 2);
-  if (lineSegments.length > 0) {
-    closedContours.push(...buildClosedChainsFromLines(lineSegments));
+  const isClosed = (c) => c.length >= 4 && Math.hypot(c[c.length - 1].x - c[0].x, c[c.length - 1].y - c[0].y) < CHAIN_TOLERANCE_MM;
+  const closedContours = [];
+  const open = [];
+  contours.forEach((c) => {
+    if (isClosed(c)) {
+      const copy = c.slice();
+      copy[copy.length - 1] = { ...copy[0] };
+      closedContours.push(copy);
+    } else if (c.length >= 2) {
+      open.push(c);
+    }
+  });
+  const chained = buildClosedChainsFromSegments(open);
+  closedContours.push(...chained.closed);
+  if (closedContours.length > 0) {
+    if (chained.open.length > 0) importWarnings.push(t("warning.importOpenPaths", { n: chained.open.length }));
+    return closedContours;
   }
-  return closedContours.length > 0 ? closedContours : contours.filter((c) => c.length >= 3);
+  return chained.open.filter((c) => c.length >= 3);
 }
 
 /**
@@ -1062,48 +1107,45 @@ function buildOrientedImportContoursForSupport(fileName, fileText, shapeParams) 
   return orientationDeg !== 0 ? rotatePathsAroundOrigin(scaled, orientationDeg) : scaled;
 }
 
+/** Eindpunten binnen deze afstand gelden als verbonden (CAD-afronding). */
+const CHAIN_TOLERANCE_MM = 0.01;
+
 /**
- * Verbind LINE-segmenten tot gesloten lussen (endpoint-matching met tolerantie).
- * @param {{ x: number, y: number, z: number }[][]} segments - elk element is [start, end]
- * @returns {{ x: number, y: number, z: number }[][]}
+ * Verbind losse lijnen, bogen en open polylijnen (in elke richting) tot gesloten contouren.
+ * @param {{ x: number, y: number, z: number }[][]} segments
  */
-function buildClosedChainsFromLines(segments) {
-  const result = [];
-  const used = new Set();
-  for (let i = 0; i < segments.length; i++) {
-    if (used.has(i)) continue;
-    const [a, b] = segments[i];
-    const path = [a, b];
-    used.add(i);
-    let current = b;
-    for (;;) {
-      let found = -1;
-      for (let j = 0; j < segments.length; j++) {
-        if (used.has(j)) continue;
-        const [p, q] = segments[j];
-        if (Math.hypot(current.x - p.x, current.y - p.y) < 1e-4) {
-          path.push(q);
-          current = q;
-          found = j;
-          break;
-        }
-        if (Math.hypot(current.x - q.x, current.y - q.y) < 1e-4) {
-          path.push(p);
-          current = p;
-          found = j;
-          break;
-        }
-      }
-      if (found < 0) break;
-      used.add(found);
-      if (path.length >= 3 && Math.hypot(current.x - a.x, current.y - a.y) < 1e-4) {
-        path.push({ ...a, z: 0 });
-        result.push(path);
+function buildClosedChainsFromSegments(segments) {
+  const near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < CHAIN_TOLERANCE_MM;
+  const remaining = segments.slice();
+  const closed = [];
+  const open = [];
+  while (remaining.length > 0) {
+    let path = remaining.shift().slice();
+    let isClosed = false;
+    let extended = true;
+    while (extended && !isClosed) {
+      extended = false;
+      for (let j = 0; j < remaining.length; j++) {
+        const seg = remaining[j];
+        const head = path[0];
+        const tail = path[path.length - 1];
+        if (near(tail, seg[0])) path = path.concat(seg.slice(1));
+        else if (near(tail, seg[seg.length - 1])) path = path.concat(seg.slice().reverse().slice(1));
+        else if (near(head, seg[seg.length - 1])) path = seg.slice(0, -1).concat(path);
+        else if (near(head, seg[0])) path = seg.slice().reverse().slice(0, -1).concat(path);
+        else continue;
+        remaining.splice(j, 1);
+        extended = true;
         break;
       }
+      if (path.length >= 4 && near(path[0], path[path.length - 1])) {
+        path[path.length - 1] = { ...path[0] };
+        isClosed = true;
+      }
     }
+    (isClosed ? closed : open).push(path);
   }
-  return result;
+  return { closed, open };
 }
 
 /**
@@ -1378,7 +1420,8 @@ function polygonSignedArea2(pts) {
 }
 
 /**
- * Offset van contour via ClipperLib (indien beschikbaar).
+ * Offset van contour via ClipperLib. Een inzet kan in meerdere delen uiteenvallen (smalle doorgang):
+ * geeft daarom altijd een lijst terug.
  * Clipper: positieve delta = uitbreiden (outward), negatief = verkleinen (inward).
  * Onze conventie: positief = naar binnen, negatief = naar buiten.
  * Dus: Clipper delta = -distance.
@@ -1388,17 +1431,17 @@ function polygonSignedArea2(pts) {
  * @param {{ failReason?: string }} [debug]
  * @returns {{ x: number, y: number, z: number }[] | null}
  */
-function contourOffsetViaClipper(contour, distance, debug) {
+function contourOffsetAll(contour, distance, debug) {
   const ClipperLib = typeof window !== "undefined" ? window.ClipperLib : typeof globalThis !== "undefined" ? globalThis.ClipperLib : undefined;
-  if (!ClipperLib || !ClipperLib.ClipperOffset || !ClipperLib.JS || !ClipperLib.JS.Clean) return null;
+  if (!ClipperLib || !ClipperLib.ClipperOffset || !ClipperLib.JS || !ClipperLib.JS.Clean) return [];
 
   try {
   let pts = contour;
   const n = pts.length;
-  if (n < 3) return null;
+  if (n < 3) return [];
   const closed = n >= 2 && Math.abs(pts[n - 1].x - pts[0].x) < 1e-9 && Math.abs(pts[n - 1].y - pts[0].y) < 1e-9;
   if (closed) pts = pts.slice(0, n - 1);
-  if (pts.length < 3) return null;
+  if (pts.length < 3) return [];
 
   const scale = 1000;
   const path = pts.map((p) => ({ X: Math.round(p.x * scale), Y: Math.round(p.y * scale) }));
@@ -1408,7 +1451,7 @@ function contourOffsetViaClipper(contour, distance, debug) {
   paths = ClipperLib.JS.Clean(paths, cleandelta * scale);
   if (!paths || paths.length === 0 || !paths[0] || paths[0].length < 3) {
     if (debug) debug.failReason = "contour te klein of ongeldig na opschonen";
-    return null;
+    return [];
   }
 
   const miterLimit = 2;
@@ -1422,12 +1465,13 @@ function contourOffsetViaClipper(contour, distance, debug) {
 
   if (!solution || solution.length === 0) {
     if (debug) debug.failReason = "offset levert lege contour (frees te groot of contour te smal)";
-    return null;
+    return [];
   }
 
   const z0 = contour[0].z ?? 0;
-  const out = [];
+  const results = [];
   for (const solPath of solution) {
+    const out = [];
     if (!solPath || solPath.length < 3) continue;
     const scaled = solPath.map((p) => ({ x: p.X / scale, y: p.Y / scale }));
     const area2 = polygonSignedArea2(scaled);
@@ -1443,18 +1487,20 @@ function contourOffsetViaClipper(contour, distance, debug) {
         out.push({ x: p.X / scale, y: p.Y / scale, z: z0 });
       }
     }
-    break;
+    out.push({ ...out[0], z: z0 });
+    results.push(out);
   }
 
-  if (out.length < 3) {
+  if (results.length === 0) {
     if (debug) debug.failReason = "geen geldige offset-contour";
-    return null;
+    return [];
   }
-  out.push({ ...out[0], z: z0 });
-  return out;
+  // Grootste eerst, zodat contourOffset() de hoofdcontour teruggeeft.
+  results.sort((a, b) => Math.abs(polygonSignedArea2(b)) - Math.abs(polygonSignedArea2(a)));
+  return results;
   } catch (e) {
     if (debug && e && e.message) debug.failReason = "Clipper: " + String(e.message);
-    return null;
+    return [];
   }
 }
 
@@ -1474,29 +1520,41 @@ function contourOffset(contour, distance, debug) {
   }
   if (distance === 0) return contour.map((p) => ({ ...p }));
 
-  const clipperResult = contourOffsetViaClipper(contour, distance, debug);
-  if (clipperResult) return clipperResult;
+  const [largest] = contourOffsetAll(contour, distance, debug);
+  if (largest) return largest;
 
   if (debug && !debug.failReason) debug.failReason = "ClipperLib niet beschikbaar of offset mislukt";
   return null;
 }
 
-const MAX_POCKET_RINGS = 300;
+const MAX_POCKET_RINGS = 20000;
 
 /**
  * Pocket-ringen: start met gegeven contour (al op freesstraal naar binnen), dan herhaald stepover naar binnen.
  */
 function pocketRingsFromInnerContour(innerContour, stepover) {
   const rings = [];
-  let current = innerContour;
-  let it = 0;
-  while (current && current.length >= 3 && it < MAX_POCKET_RINGS) {
-    it++;
+  // Per deelgebied eerst helemaal naar binnen, zodat elk gebied aaneengesloten wordt uitgefreesd.
+  const stack = [innerContour];
+  while (stack.length > 0) {
+    if (rings.length >= MAX_POCKET_RINGS) throw new Error(t("error.tooManyRings"));
+    const current = stack.pop();
+    if (!current || current.length < 3) continue;
     rings.push(current);
-    current = contourOffset(current, stepover);
-    if (!current) break;
+    stack.push(...contourOffsetAll(current, stepover));
   }
   return rings;
+}
+
+/** Ligt punt p binnen de gesloten contour (even-odd)? */
+function isPointInContour(p, contour) {
+  let inside = false;
+  for (let i = 0, j = contour.length - 1; i < contour.length; j = i++) {
+    const a = contour[i];
+    const b = contour[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
 }
 
 /**
@@ -1639,7 +1697,7 @@ function readInputsFromForm() {
     stepoverMm = Math.min(stepoverMm, Number.isFinite(toolDiameter) ? toolDiameter : stepoverMm);
   }
 
-  const spindleSpeedEnabled = isSimpleMode ? false : (/** @type {HTMLInputElement} */ (g("spindle-speed-enabled"))?.checked ?? false);
+  const spindleSpeedEnabled = (/** @type {HTMLInputElement} */ (g("spindle-speed-enabled"))?.checked ?? false);
   const spindleSpeed = spindleSpeedEnabled ? toNumber(g("spindle-speed")?.value) : null;
   const mistCoolantEnabled = isSimpleMode ? false : (/** @type {HTMLInputElement} */ (g("mist-coolant-enabled"))?.checked ?? false);
   const floodCoolantEnabled = isSimpleMode ? false : (/** @type {HTMLInputElement} */ (g("flood-coolant-enabled"))?.checked ?? false);
@@ -1716,6 +1774,10 @@ function readInputsFromForm() {
     xyOrigin: /** @type {HTMLSelectElement} */ (g("xy-origin")).value,
     zOrigin: /** @type {HTMLSelectElement} */ (g("z-origin")).value,
     zOffset: isSimpleMode ? 0 : toMm(toNumber(g("z-offset").value) || 0, displayUnit),
+    // Alleen relevant als Z0 op het bed ligt.
+    stockThickness: /** @type {HTMLSelectElement} */ (g("z-origin")).value === ZOrigin.STOCK_BOTTOM
+      ? toMm(toNumber(g("stock-thickness")?.value), displayUnit)
+      : null,
     originOffsetX: isSimpleMode ? 0 : toMm(toNumber(g("origin-offset-x")?.value) || 0, displayUnit),
     originOffsetY: isSimpleMode ? 0 : toMm(toNumber(g("origin-offset-y")?.value) || 0, displayUnit),
   };
@@ -1781,6 +1843,9 @@ function readInputsFromForm() {
     facingEvenSpacing,
     cutParams: {
       ...cutParams,
+      isEngraving: engravingToolD != null,
+      vBitAngle: letterMode === "vcarve" ? toNumber(g("vbit-angle")?.value) : null,
+      vBitTip: letterMode === "vcarve" ? toMm(toNumber(g("vbit-tip")?.value) || 0, displayUnit) : 0,
       entryMethod: entryMethod || EntryMethod.PLUNGE,
       rampAngleMax: rampAngle || 3,
     },
@@ -1902,7 +1967,7 @@ function getParamsSnapshotReadOnly() {
     feedrate: vm("feedrate"),
     safeHeight: isSimple ? DEFAULT_SAFE_Z : (vm("safe-height") || DEFAULT_SAFE_Z),
     leadInAboveMm: isSimple ? 2 : vm("lead-in-above"),
-    spindleSpeedEnabled: isSimple ? false : (el("spindle-speed-enabled")?.checked ?? false),
+    spindleSpeedEnabled: (el("spindle-speed-enabled")?.checked ?? false),
     spindleSpeed: null,
     mistCoolantEnabled: isSimple ? false : (el("mist-coolant-enabled")?.checked ?? false),
     floodCoolantEnabled: isSimple ? false : (el("flood-coolant-enabled")?.checked ?? false),
@@ -1931,6 +1996,8 @@ function getParamsSnapshotReadOnly() {
     xyOrigin: el("xy-origin")?.value,
     zOrigin: el("z-origin")?.value,
     zOffset: isSimple ? 0 : (vm("z-offset") || 0),
+    job: readJobSettings(),
+    stockThickness: el("z-origin")?.value === ZOrigin.STOCK_BOTTOM ? vm("stock-thickness") : null,
     originOffsetX: isSimple ? 0 : (vm("origin-offset-x") || 0),
     originOffsetY: isSimple ? 0 : (vm("origin-offset-y") || 0),
   };
@@ -1948,7 +2015,7 @@ function getParamsSnapshotReadOnly() {
   const entry = effectiveEntryMethod(shape, contourType, letterMode, isSimple ? EntryMethod.PLUNGE : (el("entry-method")?.value || EntryMethod.PLUNGE));
   const ramp = v("ramp-angle") || 3;
 
-  const snap = { shape, operation, shapeParams: sp, letterMode, contourType, facingMode: facing, facingDirection: facingDir, facingFinishMode, facingEvenSpacing: facingEven, plungeOutside: plunge, slotDirection: slotDir, cutParams: { ...cp, entryMethod: entry, rampAngleMax: ramp }, originParams: op, tabs };
+  const snap = { shape, operation, shapeParams: sp, letterMode, contourType, facingMode: facing, facingDirection: facingDir, facingFinishMode, facingEvenSpacing: facingEven, plungeOutside: plunge, slotDirection: slotDir, cutParams: { ...cp, entryMethod: entry, rampAngleMax: ramp, vBitAngle: letterMode === "vcarve" ? v("vbit-angle") : null, vBitTip: letterMode === "vcarve" ? vm("vbit-tip") : 0 }, originParams: op, tabs };
   if (isVectorImportShape(shape)) {
     const f = el("vector-file");
     const file = f?.files?.[0];
@@ -2028,6 +2095,9 @@ function validateInputs(raw) {
   }
   assertPositive(cp.feedrate, "field.feedrate");
   assertPositive(cp.safeHeight, "field.safeHeight");
+  if (raw.originParams.zOrigin === ZOrigin.STOCK_BOTTOM) {
+    assertPositive(raw.originParams.stockThickness, "field.stockThickness");
+  }
   if (Number.isFinite(cp.leadInAboveMm) && cp.leadInAboveMm < 0) {
     errors.push(t("error.leadInNegative"));
   }
@@ -2118,6 +2188,10 @@ function validateInputs(raw) {
         errors.push(t("error.enterText"));
       }
       assertPositive(sp.fontSize, "field.letterSize");
+      if (raw.letterMode === "vcarve") {
+        if (!(cp.vBitAngle >= 5 && cp.vBitAngle <= 170)) errors.push(t("error.vBitAngle"));
+        if (!(cp.vBitTip >= 0 && cp.vBitTip < cp.toolDiameter)) errors.push(t("error.vBitTip"));
+      }
       break;
     case ShapeType.COUNTERBORE_BOLT: {
       assertPositive(sp.headDiameter, "field.counterboreHeadDiameter");
@@ -2186,7 +2260,7 @@ function validateInputs(raw) {
   }
 
   if (errors.length > 0) {
-    return { ok: false, errors };
+    return { ok: false, errors: [...new Set(errors)] };
   }
 
   const toolD = cp.toolDiameter;
@@ -2275,7 +2349,7 @@ function validateInputs(raw) {
   }
 
   if (errors.length > 0) {
-    return { ok: false, errors };
+    return { ok: false, errors: [...new Set(errors)] };
   }
 
   return { ok: true, params: raw };
@@ -2326,7 +2400,7 @@ function getHexagonVertices(height, scale = 1) {
  * @param {number} [cornerSteps=10] - aantal punten per kwartcirkel
  * @returns {{x:number,y:number,z:number}[]}
  */
-function generateRoundedRectPoints(hw, hh, cornerRadius, cornerSteps = 10) {
+function generateRoundedRectPoints(hw, hh, cornerRadius, cornerSteps = Math.max(10, Math.ceil(segmentsForCircleRadius(cornerRadius) / 4))) {
   const maxR = Math.min(hw, hh);
   const r = Math.max(0, Math.min(cornerRadius || 0, maxR));
   const steps = Math.max(1, Math.floor(cornerSteps));
@@ -3603,8 +3677,9 @@ function computeOriginShift(
     shiftX = 0;
     shiftY = 0;
   } else if (originParams.xyOrigin === XYOrigin.CENTER && skipXYShift) {
-    shiftX = -(minX + maxX) / 2;
-    shiftY = -(minY + maxY) / 2;
+    // Importcontouren zijn al op hun eigen middelpunt gelegd (applyDxfOriginToRaw).
+    shiftX = 0;
+    shiftY = 0;
   } else if (isFacing) {
     switch (originParams.xyOrigin) {
       case XYOrigin.BOTTOM_LEFT: shiftX = facingBounds.hw; shiftY = facingBounds.hh; break;
@@ -3644,6 +3719,7 @@ function computeOriginShift(
     shiftY: shiftY - offsetY,
     zOffset: originParams.zOffset || 0,
     zOriginMode: originParams.zOrigin || ZOrigin.STOCK_TOP,
+    stockThickness: getStockThickness(originParams, totalDepth),
   };
 }
 
@@ -3673,13 +3749,13 @@ function computeBoundsFromPaths(paths) {
 /**
  * Past origin-transformatie toe op een array van punten (x,y,z).
  */
-function applyOriginTransformToPoints(points, shiftX, shiftY, zOffset, zOriginMode, totalDepth) {
+function applyOriginTransformToPoints(points, shiftX, shiftY, zOffset, zOriginMode, stockThickness) {
   points.forEach((p) => {
     p.x += shiftX;
     p.y += shiftY;
     let z = p.z;
     if (zOriginMode === ZOrigin.STOCK_BOTTOM) {
-      z += totalDepth;
+      z += stockThickness;
     }
     z += zOffset;
     p.z = z;
@@ -3691,11 +3767,18 @@ function applyOriginTransformToPoints(points, shiftX, shiftY, zOffset, zOriginMo
  * @param {*} params - dezelfde params als generateToolpath
  * @returns {{ paths: {x:number,y:number,z:number}[][], totalDepth: number, bottomZ: number } | null}
  */
+function getStockThickness(originParams, totalDepth) {
+  return Number.isFinite(originParams.stockThickness) && originParams.stockThickness > 0
+    ? originParams.stockThickness
+    : totalDepth;
+}
+
 function getResultShapePathsRaw(params) {
   const { shape, operation, shapeParams, cutParams, originParams, contourType } = params;
   const toolRadius = cutParams.toolDiameter / 2;
   const totalDepth = cutParams.totalDepth;
-  const bottomZ = originParams.zOrigin === ZOrigin.STOCK_BOTTOM ? 0 : -totalDepth;
+  const topZ = originParams.zOrigin === ZOrigin.STOCK_BOTTOM ? getStockThickness(originParams, totalDepth) : 0;
+  const bottomZ = topZ + (originParams.zOffset || 0) - totalDepth;
 
   /** @type {{x:number,y:number,z:number}[][]} */
   const paths = [];
@@ -3751,36 +3834,9 @@ function getResultShapePathsRaw(params) {
   if (isVectorImportShape(shape)) {
     const dxfContours = params.dxfContours;
     if (!dxfContours || dxfContours.length === 0) return null;
-    if (operation === OperationType.POCKET) {
-      const getPts = (path) => {
-        if (!path.length) return path;
-        const last = path[path.length - 1];
-        const first = path[0];
-        if (Math.abs(last.x - first.x) < 1e-9 && Math.abs(last.y - first.y) < 1e-9) return path.slice(0, path.length - 1);
-        return path;
-      };
-      const contourIsHole = (path) => polygonSignedArea2(getPts(path)) < 0;
-      const minSize = 1.2 * cutParams.toolDiameter;
-      for (let i = 0; i < dxfContours.length; i++) {
-        const path = dxfContours[i];
-        const pts = getPts(path);
-        if (pts.length < 3 || contourMinSize(pts) < minSize) continue;
-        const isHole = contourIsHole(path);
-        const offset = isHole ? -toolRadius : toolRadius;
-        const debug = {};
-        let inner = contourOffset(path, offset, debug);
-        if (!inner && Math.abs(offset) > 1e-6) inner = contourOffset(path, offset * 0.98, debug);
-        if (inner && inner.length >= 3) {
-          paths.push(path.map((p) => ({ x: p.x, y: p.y, z: 0 })));
-        }
-      }
-    } else {
-      dxfContours.forEach((path) => {
-        if (path.length >= 2) {
-          paths.push(path.map((p) => ({ x: p.x, y: p.y, z: 0 })));
-        }
-      });
-    }
+    dxfContours.forEach((path) => {
+      if (path.length >= 2) paths.push(path.map((p) => ({ x: p.x, y: p.y, z: 0 })));
+    });
     if (paths.length === 0) return null;
     return { paths, totalDepth, bottomZ };
   }
@@ -4005,11 +4061,11 @@ function appendDxfSupportHolesMoves(moves, params) {
 function buildDxfSupportPreviewFields(supportMeta, shift, totalDepth) {
   if (!supportMeta) return {};
   const holePoints = supportMeta.holePoints.map((p) => ({ x: p.x, y: p.y, z: 0 }));
-  applyOriginTransformToPoints(holePoints, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, totalDepth);
+  applyOriginTransformToPoints(holePoints, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
   let pausePoint = null;
   if (supportMeta.pausePoint) {
     const pt = [{ x: supportMeta.pausePoint.x, y: supportMeta.pausePoint.y, z: 0 }];
-    applyOriginTransformToPoints(pt, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, totalDepth);
+    applyOriginTransformToPoints(pt, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
     pausePoint = { x: pt[0].x, y: pt[0].y };
   }
   return {
@@ -4271,7 +4327,7 @@ function generateToolpath(params) {
     applyOriginTransform(moves, originParams, cutParams.totalDepth, toolRadius, OperationType.POCKET, "inside");
     if (resultRaw && resultRaw.paths.length > 0) {
       resultRaw.paths.forEach((path) => {
-        applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, cutParams.totalDepth);
+        applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
       });
       const resultBounds = computeBoundsFromPaths(resultRaw.paths);
       return { moves, resultPaths: resultRaw.paths, resultTotalDepth: resultRaw.totalDepth, resultBottomZ: resultRaw.bottomZ, resultContourInside: true, resultBounds, toolDiameter: cutParams.toolDiameter };
@@ -4296,6 +4352,19 @@ function generateToolpath(params) {
     }
     const entryMethod = effectiveEntryMethod(shape, params.contourType, params.letterMode, cutParams.entryMethod);
     const safeZ = cutParams.safeHeight;
+
+    if (letterMode === "vcarve") {
+      const { flat } = appendVCarve(moves, letterPaths, cutParams, safeZ, shapeParams.fontSize / 100);
+      if (moves.length === 0) throw new Error(t("error.emptyToolpath"));
+      if (flat) importWarnings.push(t("warning.vCarveFlat"));
+      // Nulpunt volgt de letters zelf, niet de (smallere) middenlijn.
+      const shift = computeOriginShift(letterPaths.flat(), originParams, cutParams.totalDepth, 0, OperationType.POCKET, "inside", undefined, false);
+      const place = (points) => applyOriginTransformToPoints(points, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
+      place(moves);
+      const outline = letterPaths.map((path) => path.map((p) => ({ x: p.x, y: p.y, z: 0 })));
+      outline.forEach(place);
+      return { moves, resultBounds: computeBoundsFromPaths(outline), toolDiameter: 0 };
+    }
 
     if (letterMode === "pocket") {
       // Pocket = start met contour op freesstraal naar binnen (rand waar toolcentrum mag), dan vullen met ringen.
@@ -4406,7 +4475,7 @@ function generateToolpath(params) {
     // Bij outline: geen preview van gefreesde vorm (alleen wireframe toolpad), geen freesdikte voor dimensies
     if (resultRaw && resultRaw.paths.length > 0 && letterMode !== "outline") {
       resultRaw.paths.forEach((path) => {
-        applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, cutParams.totalDepth);
+        applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
       });
       const resultBounds = computeBoundsFromPaths(resultRaw.paths);
       return { moves, resultPaths: resultRaw.paths, resultTotalDepth: resultRaw.totalDepth, resultBottomZ: resultRaw.bottomZ, resultContourInside: true, resultBounds, toolDiameter: cutParams.toolDiameter };
@@ -4422,80 +4491,13 @@ function generateToolpath(params) {
     const entryMethod = effectiveEntryMethod(shape, params.contourType, params.letterMode, cutParams.entryMethod);
     const safeZ = cutParams.safeHeight;
 
+    const isClosedPath = (path) => Math.hypot(path[path.length - 1].x - path[0].x, path[path.length - 1].y - path[0].y) < 1e-6;
+    if (!dxfContours.every(isClosedPath) && (operation === OperationType.POCKET || normalizeContourType(params.contourType) !== "engraving")) {
+      throw new Error(t("error.importNotClosed"));
+    }
     if (operation === OperationType.POCKET) {
-      if (dxfContours.length > 1) {
-        throw new Error(t("error.dxfMultipleContoursPocket"));
-      }
-      const getPts = (path) => {
-        if (!path.length) return path;
-        const last = path[path.length - 1];
-        const first = path[0];
-        if (Math.abs(last.x - first.x) < 1e-9 && Math.abs(last.y - first.y) < 1e-9) return path.slice(0, path.length - 1);
-        return path;
-      };
-      const contourIsHole = (path) => polygonSignedArea2(getPts(path)) < 0;
-      const minSize = 1.2 * cutParams.toolDiameter;
-      /** @type {{ innerBoundary: { x: number, y: number, z: number }[] }[]} */
-      const pocketable = [];
-      let lastFailReason = "";
-      const dxfFpDist = (cutParams.finishingPassEnabled && cutParams.finishingPassDistance > 0) ? cutParams.finishingPassDistance : 0;
-      for (let i = 0; i < dxfContours.length; i++) {
-        const path = dxfContours[i];
-        const pts = getPts(path);
-        if (pts.length < 3 || contourMinSize(pts) < minSize) continue;
-        const isHole = contourIsHole(path);
-        const offset = isHole ? -toolRadius : toolRadius;
-        const debug = {};
-        let finishingBoundary = contourOffset(path, offset, debug);
-        if (!finishingBoundary && Math.abs(offset) > 1e-6) finishingBoundary = contourOffset(path, offset * 0.98, debug);
-        if (!finishingBoundary || finishingBoundary.length < 3) {
-          if (debug.failReason) lastFailReason = debug.failReason;
-          continue;
-        }
-        let roughingBoundary = finishingBoundary;
-        if (dxfFpDist > 0) {
-          // Verschuif de binnengrens verder naar binnen voor de grofbewerking
-          const roughOffset = isHole ? -dxfFpDist : dxfFpDist;
-          const rb = contourOffset(finishingBoundary, roughOffset);
-          if (rb && rb.length >= 3) roughingBoundary = rb;
-          // Als de extra offset te groot is (pocket collapst) valt roughingBoundary terug op finishingBoundary
-        }
-        pocketable.push({ roughingBoundary, finishingBoundary });
-      }
-      if (pocketable.length === 0) {
-        throw new Error(
-          t("error.dxfNoPocketableContours") + (lastFailReason ? " " + lastFailReason : "")
-        );
-      }
-      depths.forEach((depthZ) => {
-        pocketable.forEach(({ roughingBoundary }, idxContour) => {
-          const rings = pocketRingsFromInnerContour(roughingBoundary, cutParams.stepover);
-          if (!rings.length) return;
-          const fromInsideOut = rings.slice().reverse();
-          if (idxContour > 0) {
-            const last = moves[moves.length - 1];
-            if (last && last.z < safeZ - 1e-6) moves.push({ x: last.x, y: last.y, z: safeZ, type: "rapid" });
-          }
-          fromInsideOut.forEach((ring, ringIdx) => {
-            addLayerForPath(moves, ring, depthZ, cutParams, plungeOutside && idxContour === 0 && ringIdx === 0, entryMethod, true, safeZ, undefined, true, true, toolRadius);
-            const last = moves[moves.length - 1];
-            if (last && last.z < safeZ - 1e-6) moves.push({ x: last.x, y: last.y, z: safeZ, type: "rapid" });
-          });
-        });
-      });
-      // Nabewerkingslaag DXF: één contour per vormpunt op de werkelijke pocketgrens, alleen op volledige diepte
-      if (dxfFpDist > 0 && depths.length > 0) {
-        const finalDepth = depths[depths.length - 1];
-        pocketable.forEach(({ finishingBoundary }, idxContour) => {
-          if (finishingBoundary.length < 2) return;
-          const last = moves[moves.length - 1];
-          if (last && last.z < safeZ - 1e-6) moves.push({ x: last.x, y: last.y, z: safeZ, type: "rapid" });
-          addLayerForPath(moves, finishingBoundary, finalDepth, cutParams, false, entryMethod, true, safeZ, undefined, true, true, toolRadius);
-        });
-      }
+      appendRegionPockets(moves, dxfContours, depths, cutParams, entryMethod, safeZ);
     } else {
-      let contourPath = null;
-      let tabConfig = null;
       const contourType = normalizeContourType(params.contourType);
       if (contourType === "engraving") {
         depths.forEach((depthZ) => {
@@ -4532,51 +4534,43 @@ function generateToolpath(params) {
         });
       } else if (dxfContours.length > 1 && contourType === "inside") {
         throw new Error(t("error.dxfMultipleContoursInside"));
-      } else if (dxfContours.length === 1) {
-        const path = dxfContours[0];
-        const offset = contourType === "inside" ? toolRadius : -toolRadius;
-        const debug = {};
-        contourPath = contourOffset(path, offset, debug);
-        if (!contourPath) {
-          const err = new Error(t("error.dxfProcessingFailed"));
-          err.dxfProcessingError = true;
-          throw err;
-        }
-        if (tabs && tabs.enabled) {
-          tabConfig = buildTabConfig(contourPath, tabs.interval, tabs.width, cutParams.totalDepth, tabs.height);
-        }
-        depths.forEach((depthZ, depthIndex) => {
-          const isLastLayer = depthIndex === depths.length - 1;
-          addLayerForPath(moves, contourPath, depthZ, cutParams, plungeOutside, entryMethod, true, safeZ, tabConfig, contourType === "inside", false, toolRadius, isLastLayer);
-        });
       } else {
-        const contoursWithArea = dxfContours.map((path) => {
-          const pts = path.length > 0 && path[0].x === path[path.length - 1].x && path[0].y === path[path.length - 1].y ? path.slice(0, -1) : path;
-          const area2 = polygonSignedArea2(pts);
-          return { path, pts, area2, absArea: Math.abs(area2) };
+        // Nesting bepaalt de kant: buitencontour = buitenom, gat = binnenom. Losse delen naast elkaar zijn dus allebei buitenom.
+        const items = dxfContours.map((path, i) => {
+          const depth = dxfContours.filter((other, j) => j !== i && isPointInContour(path[0], other)).length;
+          return {
+            path,
+            depth,
+            absArea: Math.abs(polygonSignedArea2(path)),
+            inside: contourType === "inside" ? depth % 2 === 0 : depth % 2 === 1,
+          };
         });
-        const maxAbsArea = Math.max(...contoursWithArea.map((c) => c.absArea));
-        // Sorteer: binnencontouren eerst, buitencontour (grootste) als laatste, zodat alle contouren dezelfde tab-logica gebruiken
-        contoursWithArea.sort((a, b) => a.absArea - b.absArea);
+        // Binnenste eerst, zodat een onderdeel pas loskomt als de gaten klaar zijn.
+        items.sort((a, b) => b.depth - a.depth || a.absArea - b.absArea);
+        const cuts = items.flatMap(({ path, inside }) => {
+          const offsetPaths = contourOffsetAll(path, inside ? toolRadius : -toolRadius);
+          if (!offsetPaths.length) {
+            const err = new Error(t("error.dxfProcessingFailed"));
+            err.dxfProcessingError = true;
+            throw err;
+          }
+          // Naar buiten kan een holte dichtlopen; alleen de buitenste lijn is dan de contour.
+          return (inside ? offsetPaths : offsetPaths.slice(0, 1)).map((offsetPath) => ({
+            offsetPath,
+            inside,
+            tabConfig: tabs && tabs.enabled
+              ? buildTabConfig(offsetPath, tabs.interval, tabs.width, cutParams.totalDepth, tabs.height)
+              : null,
+          }));
+        });
         depths.forEach((depthZ, depthIndex) => {
           const isLastLayer = depthIndex === depths.length - 1;
-          contoursWithArea.forEach(({ path }, idx) => {
+          cuts.forEach(({ offsetPath, inside, tabConfig }, idx) => {
             if (idx > 0) {
               const last = moves[moves.length - 1];
               if (last && last.z < safeZ - 1e-6) moves.push({ x: last.x, y: last.y, z: safeZ, type: "rapid" });
             }
-            const contourInside = contoursWithArea[idx].absArea < maxAbsArea;
-            const offset = contourInside ? toolRadius : -toolRadius;
-            const debug = {};
-            const offsetPath = contourOffset(path, offset, debug);
-            if (!offsetPath) {
-              const err = new Error(t("error.dxfProcessingFailed"));
-              err.dxfProcessingError = true;
-              throw err;
-            }
-            const useTabConfig = tabs && tabs.enabled ? buildTabConfig(offsetPath, tabs.interval, tabs.width, cutParams.totalDepth, tabs.height) : null;
-            const allowContinuing = contoursWithArea.length <= 1;
-            addLayerForPath(moves, offsetPath, depthZ, cutParams, plungeOutside && idx === 0, entryMethod, idx === 0, safeZ, useTabConfig, contourInside, false, toolRadius, isLastLayer, undefined, undefined, undefined, allowContinuing);
+            addLayerForPath(moves, offsetPath, depthZ, cutParams, plungeOutside && idx === 0, entryMethod, idx === 0, safeZ, tabConfig, inside, false, toolRadius, isLastLayer, undefined, undefined, undefined, cuts.length <= 1);
           });
         });
       }
@@ -4593,7 +4587,7 @@ function generateToolpath(params) {
     applyOriginTransform(moves, originParams, cutParams.totalDepth, 0, operation, dxfContourOrigin, undefined, true);
     if (resultRaw && resultRaw.paths.length > 0) {
       resultRaw.paths.forEach((path) => {
-        applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, cutParams.totalDepth);
+        applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
       });
       const isDxfEngraving = normalizeContourType(params.contourType) === "engraving";
       const resultContourInside = operation === OperationType.POCKET || (operation === OperationType.CONTOUR && params.contourType === "inside");
@@ -4779,11 +4773,11 @@ function generateToolpath(params) {
     const zOriginMode = shift.zOriginMode;
     const applyZ = (z) => {
       let out = z;
-      if (zOriginMode === ZOrigin.STOCK_BOTTOM) out += totalDepth;
+      if (zOriginMode === ZOrigin.STOCK_BOTTOM) out += shift.stockThickness;
       return out + zOffset;
     };
     [headOutlinePath, boltOutlinePath].forEach((path) => {
-      applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, totalDepth);
+      applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
     });
     const resultPathsWithDepth = [
       { path: headOutlinePath, topZ: applyZ(0), bottomZ: applyZ(-counterboreDepth) },
@@ -4948,11 +4942,11 @@ function generateToolpath(params) {
     const zOriginMode = shift.zOriginMode;
     const applyZ = (z) => {
       let out = z;
-      if (zOriginMode === ZOrigin.STOCK_BOTTOM) out += threadDepth;
+      if (zOriginMode === ZOrigin.STOCK_BOTTOM) out += shift.stockThickness;
       return out + zOffset;
     };
     [innerOutlinePath, majorOutlinePath].forEach((path) => {
-      applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, threadDepth);
+      applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
     });
     const resultPathsWithDepth = [
       { path: innerOutlinePath, topZ: applyZ(0), bottomZ: applyZ(-threadDepth) },
@@ -5720,7 +5714,7 @@ function generateToolpath(params) {
   applyOriginTransform(moves, originParams, cutParams.totalDepth, toolRadius, operation, contourType, facingBounds);
   if (resultRaw && resultRaw.paths.length > 0) {
     resultRaw.paths.forEach((path) => {
-      applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, cutParams.totalDepth);
+      applyOriginTransformToPoints(path, shift.shiftX, shift.shiftY, shift.zOffset, shift.zOriginMode, shift.stockThickness);
     });
     const resultContourInside = operation === OperationType.POCKET || (operation === OperationType.CONTOUR && contourType === "inside");
     const resultBounds = computeBoundsFromPaths(resultRaw.paths);
@@ -6676,7 +6670,7 @@ function applyOriginTransform(
   facingBounds,
   skipXYShift
 ) {
-  const { shiftX, shiftY, zOffset, zOriginMode } = computeOriginShift(
+  const { shiftX, shiftY, zOffset, zOriginMode, stockThickness } = computeOriginShift(
     moves,
     originParams,
     totalDepth,
@@ -6691,7 +6685,7 @@ function applyOriginTransform(
     m.y += shiftY;
     let z = m.z;
     if (zOriginMode === ZOrigin.STOCK_BOTTOM) {
-      z += totalDepth;
+      z += stockThickness;
     }
     z += zOffset;
     m.z = z;
@@ -6712,250 +6706,81 @@ function circleFromThreePoints(p1, p2, p3) {
   return { cx, cy, r };
 }
 
+/** Max afwijking (mm) tussen boog en oorspronkelijk pad. */
+const ARC_FIT_TOLERANCE_MM = 0.01;
+/** Bogen blijven onder een halve cirkel, zodat elke controller ze eenduidig leest. */
+const ARC_MAX_SWEEP_RAD = Math.PI * 0.95;
+const ARC_MAX_RADIUS_MM = 2000;
+
 /**
- * Afwijking van punt t.o.v. cirkel (abs(afstand tot middelpunt - straal)).
+ * Past één boog door points[start..end]? De draairichting volgt uit de punten zelf.
+ * @returns {{ i: number, j: number, clockwise: boolean } | null}
  */
-function pointToCircleDeviation(px, py, cx, cy, r) {
-  return Math.abs(Math.hypot(px - cx, py - cy) - r);
+function fitSingleArc(points, start, end) {
+  const p0 = points[start];
+  const circle = circleFromThreePoints(p0, points[Math.floor((start + end) / 2)], points[end]);
+  if (!circle || !(circle.r > 0) || circle.r > ARC_MAX_RADIUS_MM) return null;
+  let sweep = 0;
+  for (let k = start; k < end; k++) {
+    const ax = points[k].x - circle.cx;
+    const ay = points[k].y - circle.cy;
+    const bx = points[k + 1].x - circle.cx;
+    const by = points[k + 1].y - circle.cy;
+    if (Math.abs(Math.hypot(bx, by) - circle.r) > ARC_FIT_TOLERANCE_MM) return null;
+    // Ook het midden van elk lijnstuk moet op de boog liggen, anders worden hoeken afgerond.
+    if (Math.abs(Math.hypot((ax + bx) / 2, (ay + by) / 2) - circle.r) > 2 * ARC_FIT_TOLERANCE_MM) return null;
+    const step = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+    if (Math.abs(step) < 1e-9 || (sweep !== 0 && Math.sign(step) !== Math.sign(sweep))) return null;
+    sweep += step;
+    if (Math.abs(sweep) > ARC_MAX_SWEEP_RAD) return null;
+  }
+  return { i: circle.cx - p0.x, j: circle.cy - p0.y, clockwise: sweep < 0 };
 }
 
 /**
- * Probeer een gesloten (bijna) cirkel-run om te zetten naar 2 halve bogen.
- * Geeft null terug als de run niet voldoende cirkelvormig is.
- * @param {{ x: number, y: number, z: number }[]} points
- * @returns {{ type: 'arc', x: number, y: number, z: number, i: number, j: number, clockwise: boolean }[] | null}
- */
-function tryFitClosedCircleAsTwoArcs(points) {
-  if (!points || points.length < 8) return null;
-  const z = points[0].z;
-  const pts = points.slice();
-  const first = pts[0];
-  const last = pts[pts.length - 1];
-  const closeDist = Math.hypot(last.x - first.x, last.y - first.y);
-  if (closeDist < 1e-6) pts.pop();
-  if (pts.length < 7) return null;
-
-  const n = pts.length;
-  const p0 = pts[0];
-  const p1 = pts[Math.floor(n / 3)];
-  const p2 = pts[Math.floor((2 * n) / 3)];
-  const c = circleFromThreePoints(p0, p1, p2);
-  if (!c || !Number.isFinite(c.r) || c.r <= 0) return null;
-
-  const CIRCLE_TOL_MM = Math.max(0.25, c.r * 0.01);
-  for (let i = 0; i < n; i++) {
-    if (pointToCircleDeviation(pts[i].x, pts[i].y, c.cx, c.cy, c.r) > CIRCLE_TOL_MM) return null;
-  }
-
-  // Kies punt ongeveer tegenover startpunt.
-  let midIdx = Math.floor(n / 2);
-  let bestErr = Number.POSITIVE_INFINITY;
-  for (let i = 1; i < n - 1; i++) {
-    const dot = (pts[i].x - c.cx) * (p0.x - c.cx) + (pts[i].y - c.cy) * (p0.y - c.cy);
-    const err = Math.abs(dot + c.r * c.r);
-    if (err < bestErr) {
-      bestErr = err;
-      midIdx = i;
-    }
-  }
-  const pmid = pts[midIdx];
-  if (!pmid) return null;
-  if (Math.hypot(pmid.x - p0.x, pmid.y - p0.y) < 1e-4) return null;
-
-  // Draairichting op basis van lokale tangent.
-  const d1 = pts[1];
-  const d2 = pts[2];
-  if (!d1 || !d2) return null;
-  const crossPath = (d1.x - p0.x) * (d2.y - d1.y) - (d1.y - p0.y) * (d2.x - d1.x);
-  const clockwise = crossPath < 0;
-
-  return [
-    {
-      type: "arc",
-      x: pmid.x,
-      y: pmid.y,
-      z,
-      i: c.cx - p0.x,
-      j: c.cy - p0.y,
-      clockwise,
-    },
-    {
-      type: "arc",
-      x: p0.x,
-      y: p0.y,
-      z,
-      i: c.cx - pmid.x,
-      j: c.cy - pmid.y,
-      clockwise,
-    },
-  ];
-}
-
-/** Max afwijking (mm) om een reeks punten als cirkelboog te accepteren; wat ruimer voor Bézier-benaderingen */
-const ARC_FIT_TOLERANCE_MM = 0.2;
-
-/**
- * Vervang reeksen cut-bewegingen in de move-lijst door arc-bewegingen waar mogelijk.
- * Wijzigt de array in plaats; voegt move type 'arc' toe.
+ * Vervang reeksen cut-bewegingen (zelfde Z en voeding) door G2/G3 waar dat binnen de tolerantie past.
+ * Wijzigt de array in plaats; `src` = index van de oorspronkelijke beweging (voor de playback-markering).
  * @param {ToolpathMove[]} moves
  */
 function replaceCutRunsWithArcs(moves) {
+  const MIN_ARC_SEGMENTS = 3;
   const out = [];
-  const Z_TOL = 1e-4;
-  /** @type {{ x: number, y: number, z: number }[]} */
-  let cutRun = [];
-  let runZ = null;
-  /** @type {number|undefined} */
-  let cutRunFeedMmMin = undefined;
-
-  function flushCutRun() {
-    if (!cutRun.length) return;
-    const circleArcs = tryFitClosedCircleAsTwoArcs(cutRun);
-    const fitted = circleArcs ?? fitArcsToPoints(cutRun);
-    for (const seg of fitted) {
-      if (seg.type === "arc") {
-        /** @type {ToolpathMove} */
-        const arcMove = {
-          x: seg.x,
-          y: seg.y,
-          z: seg.z,
-          type: "arc",
-          i: seg.i,
-          j: seg.j,
-          clockwise: seg.clockwise,
-        };
-        if (Number.isFinite(cutRunFeedMmMin) && cutRunFeedMmMin > 0) arcMove.feedrateMmMin = cutRunFeedMmMin;
-        out.push(arcMove);
+  let idx = 0;
+  while (idx < moves.length) {
+    const m = moves[idx];
+    const prev = moves[idx - 1];
+    const startsRun = m.type === "cut" && prev && Math.abs(prev.z - m.z) <= 1e-4;
+    if (!startsRun) {
+      out.push({ ...m, src: idx });
+      idx++;
+      continue;
+    }
+    let runEnd = idx;
+    while (runEnd + 1 < moves.length && moves[runEnd + 1].type === "cut"
+      && Math.abs(moves[runEnd + 1].z - m.z) <= 1e-4
+      && moves[runEnd + 1].feedrateMmMin === m.feedrateMmMin) runEnd++;
+    let from = idx - 1; // positie waar de frees nu staat
+    while (from < runEnd) {
+      let best = null;
+      let bestEnd = from;
+      for (let end = from + MIN_ARC_SEGMENTS; end <= runEnd; end++) {
+        const arc = fitSingleArc(moves, from, end);
+        if (!arc) break;
+        best = arc;
+        bestEnd = end;
+      }
+      if (best) {
+        out.push({ ...moves[bestEnd], type: "arc", ...best, src: bestEnd });
+        from = bestEnd;
       } else {
-        /** @type {ToolpathMove} */
-        const lineMove = { x: seg.x, y: seg.y, z: seg.z, type: "cut" };
-        if (Number.isFinite(cutRunFeedMmMin) && cutRunFeedMmMin > 0) lineMove.feedrateMmMin = cutRunFeedMmMin;
-        out.push(lineMove);
+        from++;
+        out.push({ ...moves[from], src: from });
       }
     }
-    cutRun = [];
-    runZ = null;
-    cutRunFeedMmMin = undefined;
+    idx = runEnd + 1;
   }
-
-  for (const m of moves) {
-    if (m.type !== "cut") {
-      flushCutRun();
-      out.push(m);
-      continue;
-    }
-    if (!Number.isFinite(m.x) || !Number.isFinite(m.y) || !Number.isFinite(m.z)) {
-      flushCutRun();
-      out.push(m);
-      continue;
-    }
-    if (runZ == null || Math.abs(m.z - runZ) <= Z_TOL) {
-      if (cutRun.length === 0) {
-        cutRunFeedMmMin = Number.isFinite(m.feedrateMmMin) && m.feedrateMmMin > 0 ? m.feedrateMmMin : undefined;
-      }
-      cutRun.push({ x: m.x, y: m.y, z: m.z });
-      if (runZ == null) runZ = m.z;
-      continue;
-    }
-    flushCutRun();
-    cutRunFeedMmMin = Number.isFinite(m.feedrateMmMin) && m.feedrateMmMin > 0 ? m.feedrateMmMin : undefined;
-    cutRun.push({ x: m.x, y: m.y, z: m.z });
-    runZ = m.z;
-  }
-  flushCutRun();
   moves.length = 0;
   moves.push(...out);
-}
-
-/**
- * Consecutieve cut-bewegingen op dezelfde Z omzetten naar een mix van G1 en G2/G3.
- * @param {{ x: number, y: number, z: number }[]} points
- * @returns {{ type: 'line'|'arc', x: number, y: number, z: number, i?: number, j?: number, clockwise?: boolean }[]}
- */
-function fitArcsToPoints(points) {
-  if (points.length < 3) {
-    return points.map((p) => ({ type: "line", ...p }));
-  }
-  const ARC_MIN_CHORD_MM = 1e-6;
-  const ARC_MAX_SWEEP_RAD = Math.PI * 1.02; // vermijd (bijna) volledige cirkel in 1 boog
-  const result = [];
-  let i = 0;
-  const z = points[0].z;
-
-  function normalizedCcwSweep(aStart, aEnd) {
-    let d = aEnd - aStart;
-    while (d < 0) d += Math.PI * 2;
-    while (d >= Math.PI * 2) d -= Math.PI * 2;
-    return d;
-  }
-
-  while (i < points.length) {
-    if (i >= points.length - 2) {
-      result.push({ type: "line", ...points[i] });
-      i++;
-      continue;
-    }
-    const p0 = points[i];
-    let bestJ = i + 2;
-    for (let j = i + 3; j <= points.length; j++) {
-      const pMid = points[Math.floor((i + j) / 2)];
-      const pEnd = points[j - 1];
-      // Vermijd full-circle/degenereerde bogen met praktisch gelijke start/eindpunt.
-      if (Math.hypot(pEnd.x - p0.x, pEnd.y - p0.y) <= ARC_MIN_CHORD_MM) {
-        break;
-      }
-      const circle = circleFromThreePoints(p0, pMid, pEnd);
-      if (!circle) break;
-      const a0 = Math.atan2(p0.y - circle.cy, p0.x - circle.cx);
-      const a1 = Math.atan2(pMid.y - circle.cy, pMid.x - circle.cx);
-      const a2 = Math.atan2(pEnd.y - circle.cy, pEnd.x - circle.cx);
-      const crossDir = (p0.x - circle.cx) * (pEnd.y - circle.cy) - (p0.y - circle.cy) * (pEnd.x - circle.cx);
-      const isClockwise = crossDir < 0;
-      const ccwSweep = normalizedCcwSweep(a0, a2);
-      const sweep = isClockwise ? (Math.PI * 2 - ccwSweep) : ccwSweep;
-      // Grote sweeps (richting 360°) in 1 boog worden door veel controllers verkeerd geïnterpreteerd.
-      if (sweep > ARC_MAX_SWEEP_RAD) break;
-      let ok = true;
-      for (let k = i + 1; k < j - 1 && ok; k++) {
-        if (pointToCircleDeviation(points[k].x, points[k].y, circle.cx, circle.cy, circle.r) > ARC_FIT_TOLERANCE_MM) {
-          ok = false;
-        }
-      }
-      if (!ok) break;
-      bestJ = j;
-    }
-    if (bestJ > i + 2) {
-      const pEnd = points[bestJ - 1];
-      const pMid = points[Math.floor((i + bestJ) / 2)];
-      if (Math.hypot(pEnd.x - p0.x, pEnd.y - p0.y) <= ARC_MIN_CHORD_MM) {
-        result.push({ type: "line", ...p0 });
-        i++;
-        continue;
-      }
-      const circle = circleFromThreePoints(p0, pMid, pEnd);
-      if (circle) {
-        const dx = p0.x - circle.cx;
-        const dy = p0.y - circle.cy;
-        const ex = pEnd.x - circle.cx;
-        const ey = pEnd.y - circle.cy;
-        const cross = dx * ey - dy * ex;
-        result.push({
-          type: "arc",
-          x: pEnd.x,
-          y: pEnd.y,
-          z,
-          i: circle.cx - p0.x,
-          j: circle.cy - p0.y,
-          clockwise: cross < 0,
-        });
-        i = bestJ;
-        continue;
-      }
-    }
-    result.push({ type: "line", ...p0 });
-    i++;
-  }
-  return result;
 }
 
 /**
@@ -6994,10 +6819,12 @@ function getGcodeShapeLabel(shape) {
  */
 function formatGcodeToolDiameterComment(cutParams, useInch, decimals) {
   const diameterMm = cutParams?.toolDiameter;
+  if (!cutParams || cutParams.isEngraving) return null; // graveren: diameter is niet ingevuld en doet niet mee
   if (!Number.isFinite(diameterMm) || diameterMm <= 0) return null;
   const diameter = useInch ? fromMm(diameterMm, "inch") : diameterMm;
   const unitLabel = useInch ? t("gcode.comment.unitsInch") : t("gcode.comment.unitsMm");
-  return `(${t("gcode.comment.toolDiameter", { value: diameter.toFixed(decimals), unit: unitLabel })})`;
+  const vBit = cutParams.vBitAngle ? ` - V ${cutParams.vBitAngle} deg` : "";
+  return `(${t("gcode.comment.toolDiameter", { value: diameter.toFixed(decimals), unit: unitLabel })}${vBit})`;
 }
 
 /**
@@ -7008,7 +6835,7 @@ function formatGcodeToolDiameterComment(cutParams, useInch, decimals) {
 function getGcodeOperationLabel(params) {
   const { shape, operation, contourType, shapeParams } = params;
   if (shape === ShapeType.LETTERS) {
-    return `${t("form.shapeLetters")} - ${t("form.letterModeOutline")}`;
+    return `${t("form.shapeLetters")} - ${t(params.letterMode === "vcarve" ? "form.letterModeVcarve" : "form.letterModeOutline")}`;
   }
   if (shape === ShapeType.COUNTERBORE_BOLT) return t("form.shapeCounterboreBolt");
   if (shape === ShapeType.THREAD_MILLING) {
@@ -7069,7 +6896,7 @@ function appendToolpathMovesAsGcode(lines, moves, cutParams, ctx) {
     useInch, decimals, mirrorX, mirrorY, mirrorFlipsArcDir,
   } = ctx;
   let { currentFeed, currentX, currentY } = ctx;
-  const ARC_RADIUS_TOL_MM = 1.0;
+  const ARC_RADIUS_TOL_MM = 0.02;
   const ARC_MIN_CHORD_MM = 1e-6;
   const baseFeedMm = cutParams.feedrate && cutParams.feedrate > 0 ? cutParams.feedrate : 0;
 
@@ -7095,9 +6922,9 @@ function appendToolpathMovesAsGcode(lines, moves, cutParams, ctx) {
   let idx = 0;
   while (idx < moves.length) {
     const m = moves[idx];
+    if (ctx.moveLines) ctx.moveLines.push({ src: ctx.moveOffset + (m.src ?? idx), line: lines.length });
     if (m.type === "pause") {
-      const pauseZ = useInch ? fromMm(cutParams.safeHeight ?? DEFAULT_SAFE_Z, "inch") : (cutParams.safeHeight ?? DEFAULT_SAFE_Z);
-      lines.push(`G0 Z${pauseZ.toFixed(decimals)}`);
+      lines.push(`G0 Z${outCoord(m.z)}`);
       lines.push(`(${t("gcode.comment.dxfSupportPause")})`);
       lines.push("M0");
       idx++;
@@ -7155,13 +6982,49 @@ function appendToolpathMovesAsGcode(lines, moves, cutParams, ctx) {
  * G-code voor meerdere gekoppelde stappen (één header/footer, geen toolwissel).
  * @param {{ toolpath: Toolpath, params: * }[]} steps
  */
+/** Welke G-code-regel hoort bij welke beweging (voor de markering tijdens afspelen). */
+let lastGcodeMoveLines = [];
+
+/** Regelnummer van een beweging; na boogconversie delen meerdere bewegingen één regel. */
+function getGcodeLineForMove(moveIndex) {
+  let lo = 0;
+  let hi = lastGcodeMoveLines.length - 1;
+  if (hi < 0) return 0;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (lastGcodeMoveLines[mid].src >= moveIndex) hi = mid;
+    else lo = mid + 1;
+  }
+  return lastGcodeMoveLines[lo].line;
+}
+
+/**
+ * Commentaar veilig maken: geen geneste haakjes (GRBL stopt bij de eerste ')') en alleen ASCII
+ * (GRBL ziet bytes boven 0x7F als realtime-commando's).
+ */
+function toSafeGcodeLine(line) {
+  const start = line.indexOf("(");
+  if (start < 0) return line;
+  const end = line.lastIndexOf(")");
+  const text = line.slice(start + 1, end)
+    .replace(/\(/g, "[").replace(/\)/g, "]")
+    .replace(/[\u00d8\u2300]/g, "D").replace(/\u00df/g, "ss").replace(/[\u2013\u2014]/g, "-")
+    .normalize("NFD").replace(/[^\x20-\x7e]/g, "");
+  return `${line.slice(0, start)}(${text})`;
+}
+
 function jobToolpathsToGcode(steps) {
   if (!steps.length) return "";
   const firstParams = steps[0].params;
   const cutParams = firstParams.cutParams;
   const unit = getDisplayUnit();
   const useInch = unit === "inch";
-  const safeZMm = cutParams.safeHeight ?? DEFAULT_SAFE_Z;
+  // Hoogste punt van alle paden: die zijn al omgerekend naar het gekozen Z-nulpunt en de Z-offset.
+  const safeZMm = steps.reduce(
+    (max, step) => step.toolpath.moves.reduce((z, m) => (Number.isFinite(m.z) ? Math.max(z, m.z) : z), max),
+    -Infinity
+  );
+  if (!Number.isFinite(safeZMm)) throw new Error(t("error.emptyToolpath"));
   const safeZ = useInch ? fromMm(safeZMm, "inch") : safeZMm;
   const decimals = useInch ? 4 : 3;
   const lines = [];
@@ -7171,7 +7034,11 @@ function jobToolpathsToGcode(steps) {
 
   lines.push(`(${t("gcode.comment.generated", { url: GCODE_TOOLBOX_URL })})`);
   lines.push(`(${t("gcode.comment.useAtOwnRisk")})`);
-  const toolDiameterComment = formatGcodeToolDiameterComment(cutParams, useInch, decimals);
+  const toolDiameterComment = formatGcodeToolDiameterComment(
+    (steps.find((step) => !step.params.cutParams.isEngraving) ?? steps[0]).params.cutParams,
+    useInch,
+    decimals
+  );
   if (toolDiameterComment) lines.push(toolDiameterComment);
   lines.push(`(${t("gcode.comment.operation", { name: getGcodeOperationLabel(firstParams) })})`);
   lines.push(useInch ? `G20  (${t("gcode.comment.unitsInch")})` : `G21  (${t("gcode.comment.unitsMm")})`);
@@ -7181,6 +7048,7 @@ function jobToolpathsToGcode(steps) {
     ? `M3 S${Math.round(cutParams.spindleSpeed)}  (${t("gcode.comment.spindleOn")})`
     : `M3  (${t("gcode.comment.spindleOn")})`;
   lines.push(spindleCmd);
+  if (!(cutParams.spindleSpeedEnabled && cutParams.spindleSpeed)) lines.push(`(${t("gcode.comment.noSpindleSpeed")})`);
   if (cutParams.mistCoolantEnabled) lines.push(`M7  (${t("gcode.comment.coolantMistOn")})`);
   if (cutParams.floodCoolantEnabled) lines.push(`M8  (${t("gcode.comment.coolantFloodOn")})`);
 
@@ -7194,6 +7062,8 @@ function jobToolpathsToGcode(steps) {
     currentFeed: 0,
     currentX: null,
     currentY: null,
+    moveLines: [],
+    moveOffset: 0,
   };
 
   steps.forEach((step, stepIndex) => {
@@ -7209,6 +7079,7 @@ function jobToolpathsToGcode(steps) {
       replaceCutRunsWithArcs(moves);
     }
     appendToolpathMovesAsGcode(lines, moves, stepCut, ctx);
+    ctx.moveOffset += step.toolpath.moves.length;
   });
 
   lines.push(`G0 Z${safeZ.toFixed(decimals)}`);
@@ -7216,7 +7087,8 @@ function jobToolpathsToGcode(steps) {
   lines.push(`M5  (${t("gcode.comment.spindleOff")})`);
   lines.push("M30");
 
-  return lines.join("\n");
+  lastGcodeMoveLines = ctx.moveLines;
+  return lines.map(toSafeGcodeLine).join("\n");
 }
 
 /**
@@ -7338,7 +7210,7 @@ function getResultPreviewItems(toolpath) {
   const defaultInside = toolpath.resultContourInside !== false;
   const resultTotalDepth = toolpath.resultTotalDepth;
   const resultBottomZ = toolpath.resultBottomZ;
-  const topZDefault = resultBottomZ === 0 ? (resultTotalDepth ?? 0) : 0;
+  const topZDefault = Number.isFinite(resultBottomZ) ? resultBottomZ + (resultTotalDepth ?? 0) : 0;
   const bottomZDefault = Number.isFinite(resultBottomZ) ? resultBottomZ : -(resultTotalDepth ?? 0);
 
   if (toolpath.resultPathsWithDepth && toolpath.resultPathsWithDepth.length > 0) {
@@ -7537,6 +7409,16 @@ function renderPreview(toolpath, canvas, viewMode = currentPreviewView, cursorCo
     }
   }
 
+  if (toolpath.stock) {
+    getStockCorners(toolpath.stock).forEach((corner) => {
+      const p = projectPoint(corner.x - cx, corner.y - cy, (cz - corner.z) * DEPTH_SCALE);
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y);
+      maxY = Math.max(maxY, p.y);
+    });
+  }
+
   // Zorg dat de origin (0,0,0) altijd binnen de view-bounds valt
   const originProjected = projectPoint(0 - cx, 0 - cy, (cz - 0) * DEPTH_SCALE);
   if (originProjected.x < minX) minX = originProjected.x;
@@ -7586,13 +7468,15 @@ function renderPreview(toolpath, canvas, viewMode = currentPreviewView, cursorCo
   }
   ctx.restore();
 
+  if (toolpath.stock) drawStockBox(ctx, toolpath.stock, projectPoint, toCanvas, { x: cx, y: cy, z: cz }, DEPTH_SCALE, viewMode);
+
   // 2.5D gefreesd resultaat tekenen (bodem + zijwanden)
   const resultTotalDepth = toolpath.resultTotalDepth;
   const resultBottomZ = toolpath.resultBottomZ;
   const resultContourInside = toolpath.resultContourInside;
   const previewItems = getResultPreviewItems(toolpath);
   if (previewItems.length > 0 && Number.isFinite(resultTotalDepth)) {
-    const topZ = resultBottomZ === 0 ? resultTotalDepth : 0;
+    const topZ = resultBottomZ + resultTotalDepth;
     const bottomZ = resultBottomZ;
     const isLightTheme = typeof document !== "undefined" && document.body?.dataset.theme === "light";
     const fillColor = isLightTheme ? "rgba(200, 210, 220, 0.5)" : "rgba(220, 225, 235, 0.45)";
@@ -8338,6 +8222,10 @@ const MACHINE_SETTINGS_SCHEMA = [
   { key: "zOffset", formId: "z-offset", type: "number" },
   { key: "originOffsetX", formId: "origin-offset-x", type: "number" },
   { key: "originOffsetY", formId: "origin-offset-y", type: "number" },
+  { key: "machineSizeX", formId: "machine-size-x", type: "number" },
+  { key: "machineSizeY", formId: "machine-size-y", type: "number" },
+  { key: "machineSizeZ", formId: "machine-size-z", type: "number" },
+  { key: "machineMaxFeed", formId: "machine-max-feed", type: "number" },
 ];
 
 /** Default waarden voor ontbrekende keys bij import. */
@@ -8356,6 +8244,10 @@ const MACHINE_SETTINGS_DEFAULTS = {
   zOffset: 0,
   originOffsetX: 0,
   originOffsetY: 0,
+  machineSizeX: null,
+  machineSizeY: null,
+  machineSizeZ: null,
+  machineMaxFeed: null,
 };
 
 const LAST_SETTINGS_STORAGE_KEY = "gcode-last-settings";
@@ -9053,7 +8945,7 @@ const CHAIN_CAPTURE_FIELD_IDS = [
   "operation-type", "hole-pattern-layout", "shape", "operation", "slot-direction", "slot-length", "slot-orientation",
   "circle-diameter", "rect-width", "rect-height", "rect-square", "rect-preset",
   "rounded-corner-radius", "hexagon-height", "ellipse-major", "ellipse-minor",
-  "letter-text", "letter-size", "letter-mode", "letter-orientation",
+  "letter-text", "letter-size", "letter-mode", "letter-orientation", "vbit-angle", "vbit-tip",
   "counterbore-head-diameter", "counterbore-depth", "counterbore-bolt-diameter",
   "thread-system", "thread-preset", "thread-mill-type", "thread-hand", "thread-cut-direction", "thread-major-diameter", "thread-pitch",
   "thread-hole-diameter", "thread-milling-depth",
@@ -9069,7 +8961,7 @@ const CHAIN_CAPTURE_FIELD_IDS = [
   "tool-diameter", "total-depth", "multiple-depths", "stepdown", "stepover",
   "finishing-pass-enabled", "finishing-pass-distance", "finishing-pass-speed-override", "finishing-pass-overlap",
   "feedrate", "spindle-speed", "safe-height", "lead-in-above",
-  "xy-origin", "z-origin", "z-offset", "origin-offset-x", "origin-offset-y",
+  "xy-origin", "z-origin", "stock-thickness", "z-offset", "origin-offset-x", "origin-offset-y",
   "entry-method", "ramp-angle", "entry-speed", "plunge-pecking-enabled", "plunge-peck-depth", "plunge-peck-retract", "plunge-outside",
   "spindle-speed-enabled", "mist-coolant-enabled", "flood-coolant-enabled",
   "mirror-x-enabled", "mirror-y-enabled", "use-arcs-enabled",
@@ -9077,7 +8969,7 @@ const CHAIN_CAPTURE_FIELD_IDS = [
 
 /** Baseline-velden (stap 1) die voor latere stappen vergrendeld worden. */
 const CHAIN_BASELINE_FIELD_IDS = [
-  "xy-origin", "z-origin", "z-offset",
+  "xy-origin", "z-origin", "stock-thickness", "z-offset",
   "tool-diameter", "safe-height", "spindle-speed",
   "spindle-speed-enabled", "mist-coolant-enabled", "flood-coolant-enabled",
   "mirror-x-enabled", "mirror-y-enabled", "use-arcs-enabled",
@@ -9266,8 +9158,10 @@ function getChainLockTargets() {
   const targets = [
     document.getElementById("xy-origin")?.closest(".field-row"),
     document.getElementById("z-origin")?.closest(".field-row"),
+    document.getElementById("stock-thickness-row"),
     document.getElementById("z-offset")?.closest(".field-row"),
     document.getElementById("tool-diameter-row"),
+    document.getElementById("tool-select-row"),
     document.getElementById("spindle-speed-row"),
     document.getElementById("safe-height")?.closest(".field-row"),
     document.getElementById("settings-machine-btn"),
@@ -9469,6 +9363,8 @@ function renderChainStepsBar() {
 
 function applyChainBaselineToRaw(raw, baselineFields) {
   if (!baselineFields) return raw;
+  // Eenvoudige modus: verborgen velden (Z-offset, spiegelen, koeling) tellen net als bij stap 1 niet mee.
+  if (getDisplayMode() === "simple") return raw;
   const displayUnit = getDisplayUnit();
   raw.originParams = {
     ...raw.originParams,
@@ -9476,10 +9372,6 @@ function applyChainBaselineToRaw(raw, baselineFields) {
     zOrigin: String(baselineFields["z-origin"] ?? raw.originParams.zOrigin),
     zOffset: toMm(toNumber(baselineFields["z-offset"]) || 0, displayUnit),
   };
-  const toolRaw = toNumber(baselineFields["tool-diameter"]);
-  if (Number.isFinite(toolRaw) && toolRaw > 0 && !isEngravingContourMode(raw.shape, raw.contourType, raw.letterMode)) {
-    raw.cutParams.toolDiameter = toMm(toolRaw, displayUnit);
-  }
   raw.cutParams.safeHeight = toMm(toNumber(baselineFields["safe-height"]) || raw.cutParams.safeHeight, displayUnit);
   raw.cutParams.spindleSpeedEnabled = !!baselineFields["spindle-speed-enabled"];
   const spindle = toNumber(baselineFields["spindle-speed"]);
@@ -9561,6 +9453,10 @@ function saveLastSettings() {
       zOffset: toNumber(document.getElementById("z-offset")?.value),
       originOffsetX: toNumber(document.getElementById("origin-offset-x")?.value),
       originOffsetY: toNumber(document.getElementById("origin-offset-y")?.value),
+      machineSizeX: toNumber(document.getElementById("machine-size-x")?.value),
+      machineSizeY: toNumber(document.getElementById("machine-size-y")?.value),
+      machineSizeZ: toNumber(document.getElementById("machine-size-z")?.value),
+      machineMaxFeed: toNumber(document.getElementById("machine-max-feed")?.value),
     };
     MACHINE_SETTINGS_SCHEMA.forEach(({ key, type }) => {
       const val = data[key];
@@ -9766,7 +9662,8 @@ function setupUI() {
     "thread-major-diameter", "thread-pitch", "thread-hole-diameter", "thread-milling-depth",
     "patterned-holes-diameter", "patterned-holes-spacing-x", "patterned-holes-spacing-y",
     "tab-interval", "tab-width", "tab-height",
-    "tool-diameter", "total-depth", "stepdown", "stepover", "feedrate", "safe-height", "lead-in-above", "z-offset", "origin-offset-x", "origin-offset-y", "finishing-pass-overlap",
+    "tool-diameter", "total-depth", "stepdown", "stepover", "feedrate", "safe-height", "lead-in-above", "stock-thickness", "z-offset", "origin-offset-x", "origin-offset-y", "finishing-pass-overlap",
+    "stock-length", "stock-width", "copies-gap", "machine-size-x", "machine-size-y", "machine-size-z", "machine-max-feed", "vbit-tip",
   ];
   /** Minimum waarden in mm; in inch-modus omrekenen zodat HTML5-validatie en steppers kloppen. */
   const MIN_MM_BY_INPUT = {
@@ -9785,16 +9682,18 @@ function setupUI() {
     "thread-major-diameter": 0.5, "thread-pitch": 0.1, "thread-hole-diameter": 0.5, "thread-milling-depth": 0.5,
     "tab-interval": 5, "tab-width": 1, "tab-height": 0.5,
     "tool-diameter": 0.5, "total-depth": 0.5, "stepdown": 0.5, "feedrate": 50,
-    "safe-height": 1, "lead-in-above": 0.5, "z-offset": 0.5, "origin-offset-x": 0.5, "origin-offset-y": 0.5,
-    "finishing-pass-overlap": 0.1,
+    "safe-height": 1, "lead-in-above": 0.5, "stock-thickness": 0.5, "z-offset": 0.5, "origin-offset-x": 0.5, "origin-offset-y": 0.5,
+    "finishing-pass-overlap": 0.1, "stock-length": 10, "stock-width": 10, "copies-gap": 1, "vbit-tip": 0.1,
   };
   /** Inputs met vaste step in HTML (niet "any"); in inch step="any", in mm herstellen. */
   const INPUT_FIXED_STEP_MM = {
     "tab-interval": 1, "tab-width": 1, "safe-height": 1,
-    "feedrate": 50, "lead-in-above": 0.5, "z-offset": 0.5, "origin-offset-x": 0.5, "origin-offset-y": 0.5,
+    "lead-in-above": 0.5, "z-offset": 0.5, "origin-offset-x": 0.5, "origin-offset-y": 0.5,
   };
   /** Default waarden in inch (afgeleid van mm-defaults, afgerond op logische inch-waarden). Stepover blijft %. */
   const DEFAULT_VALUES_INCH = {
+    "stock-length": "", "stock-width": "", "stock-thickness": "", "copies-gap": 0.125, "vbit-tip": 0,
+    "machine-size-x": "", "machine-size-y": "", "machine-size-z": "", "machine-max-feed": "",
     "circle-diameter": 2,
     "rect-width": 3.5,
     "rect-height": 5,
@@ -10053,6 +9952,10 @@ function setupUI() {
         zOffset: toNumber(document.getElementById("z-offset")?.value),
         originOffsetX: toNumber(document.getElementById("origin-offset-x")?.value),
         originOffsetY: toNumber(document.getElementById("origin-offset-y")?.value),
+        machineSizeX: toNumber(document.getElementById("machine-size-x")?.value),
+        machineSizeY: toNumber(document.getElementById("machine-size-y")?.value),
+        machineSizeZ: toNumber(document.getElementById("machine-size-z")?.value),
+        machineMaxFeed: toNumber(document.getElementById("machine-max-feed")?.value),
       };
       MACHINE_SETTINGS_SCHEMA.forEach(({ key, type }) => {
         const val = data[key];
@@ -10061,6 +9964,7 @@ function setupUI() {
         }
       });
       const filename = sanitizeFilename(name.trim()) + ".json";
+      data.toolLibrary = loadToolLibrary();
       downloadFile(filename, JSON.stringify(data, null, 2));
       alert(t("settings.exportSuccess"));
       closeSettingsMenu();
@@ -10111,6 +10015,10 @@ function setupUI() {
               /** @type {HTMLInputElement} */ (el).value = String(val);
             }
           });
+          if (data.toolLibrary) {
+            mergeToolLibrary(data.toolLibrary);
+            document.dispatchEvent(new CustomEvent("toollibrarychange"));
+          }
           // Spindle-speed rij zichtbaarheid bijwerken
           const spindleRow = document.getElementById("spindle-speed-row");
           const spindleCb = document.getElementById("spindle-speed-enabled");
@@ -10305,12 +10213,49 @@ function setupUI() {
     }
   }
 
+  // Frees, diepte en stepover onthouden per groep bewerkingen, zodat wisselen geen eigen waarden overschrijft.
+  const CUT_VALUE_IDS = ["tool-diameter", "total-depth", "stepover"];
+  let cutValuesByGroup = {};
+  document.addEventListener("unitchange", () => { cutValuesByGroup = {}; });
+  function getCutValueGroup(shape) {
+    return [ShapeType.FACING, ShapeType.LETTERS, ShapeType.THREAD_MILLING].includes(shape) ? shape : "general";
+  }
+  /** Bewaart de waarden van de vorige groep en zet die van de nieuwe terug. @returns {boolean} true = eigen waarden teruggezet */
+  function switchCutValues(previous, selected) {
+    const to = getCutValueGroup(selected);
+    if (previous == null) return false;
+    const from = getCutValueGroup(previous);
+    if (from === to) return true;
+    const unitRadio = () => /** @type {HTMLInputElement | null} */ (document.querySelector('input[name="stepover-unit"]:checked'));
+    const values = { stepoverUnit: unitRadio()?.value ?? "percent" };
+    CUT_VALUE_IDS.forEach((id) => { values[id] = document.getElementById(id)?.value; });
+    cutValuesByGroup[from] = values;
+    // Nieuwe groep zonder eigen waarden: algemene waarden als basis, daarna vult de bewerking haar standaard in.
+    const saved = cutValuesByGroup[to] ?? cutValuesByGroup.general;
+    if (!saved) return false;
+    const radio = /** @type {HTMLInputElement | null} */ (document.querySelector(`input[name="stepover-unit"][value="${saved.stepoverUnit}"]`));
+    if (radio) {
+      radio.checked = true;
+      stepoverUnitMemory = saved.stepoverUnit === "mm" ? "mm" : "percent";
+      syncStepoverInputConstraints(stepoverUnitMemory);
+    }
+    CUT_VALUE_IDS.forEach((id) => {
+      if (id === "tool-diameter" && isChainBaselineLocked()) return;
+      const el = document.getElementById(id);
+      if (el && saved[id] != null) el.value = saved[id];
+    });
+    return !!cutValuesByGroup[to];
+  }
+
   function updateUIForOperationTypeAndShape() {
     migrateLegacySquareShapeInForm();
     const opType = operationTypeSelect?.value ?? OperationTypeCategory.SHAPES;
     const selected = getEffectiveShape();
     const previous = updateUIForOperationTypeAndShape._prevShape;
     updateUIForOperationTypeAndShape._prevShape = selected;
+    const switched = previous !== selected;
+    const hasOwnCutValues = switched && switchCutValues(previous, selected);
+    const baselineLocked = isChainBaselineLocked(); // frees en nulpunt horen dan bij stap 1
 
     // Toon/verberg vorm-dropdown (alleen bij "Vormen")
     document.querySelectorAll(".vormen-only").forEach((el) => {
@@ -10353,7 +10298,7 @@ function setupUI() {
     document.querySelectorAll(".shape-rectangle-only").forEach((el) => {
       el.classList.toggle("hidden", selected !== ShapeType.RECTANGLE);
     });
-    if (selected === ShapeType.RECTANGLE || selected === ShapeType.FACING) {
+    if (selected === ShapeType.RECTANGLE) {
       document
         .querySelectorAll(".shape-rounded-corners")
         .forEach((el) => el.classList.remove("hidden"));
@@ -10393,17 +10338,16 @@ function setupUI() {
       facingOnlyElems.forEach((el) => el.classList.add("hidden"));
       const pocketOpt = operationSelect?.querySelector('option[value="pocket"]');
       if (pocketOpt) pocketOpt.disabled = false;
-      if (operationSelect) operationSelect.value = OperationType.CONTOUR;
-      const contourTypeSelect = /** @type {HTMLSelectElement} */ (document.getElementById("contour-type"));
-      if (contourTypeSelect) contourTypeSelect.value = "outside";
+      if (switched) {
+        if (operationSelect) operationSelect.value = OperationType.CONTOUR;
+        const contourTypeSelect = /** @type {HTMLSelectElement} */ (document.getElementById("contour-type"));
+        if (contourTypeSelect) contourTypeSelect.value = "outside";
+      }
       if (plungeOutsideInput) {
         plungeOutsideInput.value = "off";
         plungeOutsideButtons.forEach((b) => b.classList.toggle("entry-method-btn--active", b.dataset.plungeOutside === "off"));
       }
       if (!isVectorImportShape(previous)) {
-        const u = getDisplayUnit();
-        const toolEl = /** @type {HTMLInputElement | null} */ (document.getElementById("tool-diameter"));
-        if (toolEl) toolEl.value = String(fromMm(DXF_ENGRAVING_TOOL_DIAMETER_MM, u));
         const scaleEl = /** @type {HTMLInputElement | null} */ (document.getElementById("vector-scale"));
         if (scaleEl) scaleEl.value = "100";
       }
@@ -10415,13 +10359,13 @@ function setupUI() {
       facingOnlyElems.forEach((el) => el.classList.remove("hidden"));
 
       // Facing defaults (only when switching into facing)
-      if (previous !== ShapeType.FACING) {
+      if (switched && !hasOwnCutValues) {
         const u = getDisplayUnit();
         const toolEl = /** @type {HTMLInputElement | null} */ (document.getElementById("tool-diameter"));
         const totalDepthEl = /** @type {HTMLInputElement | null} */ (document.getElementById("total-depth"));
         const stepoverEl = /** @type {HTMLInputElement | null} */ (document.getElementById("stepover"));
         const facingFinishModeEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("facing-finish-mode"));
-        if (toolEl) toolEl.value = String(fromMm(25, u));
+        if (toolEl && !baselineLocked) toolEl.value = String(fromMm(25, u));
         if (totalDepthEl) totalDepthEl.value = String(fromMm(1, u));
         if (facingFinishModeEl) facingFinishModeEl.value = "off";
         // default stepover = 90% for facing
@@ -10450,7 +10394,7 @@ function setupUI() {
     }
 
     // Standaard XY-origin per vorm
-    if (xyOriginSelect) {
+    if (xyOriginSelect && switched && !baselineLocked) {
       if (selected === ShapeType.SQUARE || selected === ShapeType.RECTANGLE || selected === ShapeType.FACING || selected === ShapeType.LETTERS || selected === ShapeType.PATTERNED_HOLES || isVectorImportShape(selected)) {
         xyOriginSelect.value = XYOrigin.BOTTOM_LEFT;
       } else if (selected === ShapeType.CIRCLE || selected === ShapeType.ELLIPSE || selected === ShapeType.HEXAGON || selected === ShapeType.SLOT || selected === ShapeType.COUNTERBORE_BOLT || selected === ShapeType.THREAD_MILLING || selected === ShapeType.CIRCULAR_PATTERN_HOLES) {
@@ -10470,7 +10414,8 @@ function setupUI() {
     if (selected === ShapeType.THREAD_MILLING && previous !== ShapeType.THREAD_MILLING) {
       const u = getDisplayUnit();
       const toolEl = /** @type {HTMLInputElement | null} */ (document.getElementById("tool-diameter"));
-      if (toolEl) toolEl.value = String(fromMm(6, u));
+      // M6 heeft een kerngat van 5 mm: de frees moet daar ruim in passen.
+      if (toolEl && !baselineLocked && !hasOwnCutValues) toolEl.value = String(fromMm(4, u));
       const systemEl = /** @type {HTMLSelectElement | null} */ (document.getElementById("thread-system"));
       if (systemEl) systemEl.value = "metric";
       populateThreadPresetOptions();
@@ -10485,9 +10430,9 @@ function setupUI() {
       applyThreadPreset("M6");
     }
 
-    if (selected === ShapeType.LETTERS) {
+    if (selected === ShapeType.LETTERS && switched && !hasOwnCutValues) {
       const totalDepthEl = /** @type {HTMLInputElement} */ (document.getElementById("total-depth"));
-      if (totalDepthEl) totalDepthEl.value = "0.5";
+      if (totalDepthEl) totalDepthEl.value = String(getDisplayUnit() === "inch" ? 0.02 : 0.5);
     }
 
     updateCircularPatternHolesCenterRowVisibility();
@@ -10784,6 +10729,8 @@ function setupUI() {
       letterModeSelect?.value || "outline"
     );
     const isThreadMilling = shape === ShapeType.THREAD_MILLING;
+    const isVCarve = shape === ShapeType.LETTERS && letterModeSelect?.value === "vcarve";
+    document.querySelectorAll(".vcarve-only").forEach((row) => row.classList.toggle("hidden", !isVCarve));
     if (toolDiameterRow) {
       if (isEngravingNoToolD) {
         toolDiameterRow.classList.add("hidden");
@@ -10839,23 +10786,17 @@ function setupUI() {
   }
   if (letterModeSelect) {
     letterModeSelect.addEventListener("change", () => {
+      // 0,5 mm is voor een omtrek; V-carve heeft ruimte in de diepte nodig.
+      const depthEl = /** @type {HTMLInputElement | null} */ (document.getElementById("total-depth"));
+      const inch = getDisplayUnit() === "inch";
+      if (depthEl && letterModeSelect.value === "vcarve" && toNumber(depthEl.value) <= (inch ? 0.02 : 0.5)) depthEl.value = inch ? "0.125" : "3";
       updateToolDiameterVisibility();
       updateEntryMethodForEngraving();
     });
   }
   const contourTypeSelectForToolD = /** @type {HTMLSelectElement | null} */ (document.getElementById("contour-type"));
-  function applyVectorImportEngravingToolDefault() {
-    const shape = getEffectiveShape();
-    if (!isVectorImportShape(shape)) return;
-    const contourType = normalizeContourType(contourTypeSelectForToolD?.value);
-    if (contourType !== "engraving") return;
-    const u = getDisplayUnit();
-    const toolEl = /** @type {HTMLInputElement | null} */ (document.getElementById("tool-diameter"));
-    if (toolEl) toolEl.value = String(fromMm(DXF_ENGRAVING_TOOL_DIAMETER_MM, u));
-  }
   if (contourTypeSelectForToolD) {
     contourTypeSelectForToolD.addEventListener("change", () => {
-      applyVectorImportEngravingToolDefault();
       updateToolDiameterVisibility();
     });
   }
@@ -11485,7 +11426,6 @@ function setupUI() {
   let cursorColumnForPreview = null;
 
   // Playback: time-based animatie op vaste 10fps, positie geïnterpoleerd langs het pad
-  const GCODE_HEADER_LINES = 8; // aantal regels vóór de eerste beweging in gegenereerde gcode
   const PREVIEW_TICK_MS = 67; // 15fps
   let playbackElapsedMs = 0;
   let playbackStartTime = 0;
@@ -11591,7 +11531,7 @@ function setupUI() {
     const pos = getPositionAtTimeMs(playbackCumulativeTimesMs, lastToolpath.moves, elapsedMs);
     if (!pos) return 0;
     const lineIndex = pos.t > 0.5 ? pos.segmentIndex + 1 : pos.segmentIndex;
-    return GCODE_HEADER_LINES + Math.min(lineIndex, lastToolpath.moves.length - 1);
+    return getGcodeLineForMove(Math.min(lineIndex, lastToolpath.moves.length - 1));
   }
 
   /**
@@ -11784,7 +11724,7 @@ function setupUI() {
       if (!lastToolpath.moves.length) return;
       playbackElapsedMs = 0;
       stopPlayback();
-      syncGcodeCursorToPlayback(GCODE_HEADER_LINES);
+      syncGcodeCursorToPlayback(getGcodeLineForMove(0));
       if (previewCanvas) renderPreview(lastToolpath, previewCanvas, currentPreviewView, getDisplayedColumn());
       updatePlaybackButtonsState();
     });
@@ -11888,9 +11828,79 @@ function setupUI() {
   const vectorFileEl = document.getElementById("vector-file");
   if (vectorFileEl) vectorFileEl.addEventListener("change", updateRegenerateIndicator);
 
+  const warningMessage = document.getElementById("generate-warning");
+
+  /** Wis alle output, zodat na een fout nooit oude G-code gedownload kan worden. */
+  function clearGeneratedOutput() {
+    if (gcodeOutput) gcodeOutput.value = "";
+    const estimateEl = document.getElementById("gcode-estimate");
+    if (estimateEl) estimateEl.textContent = "";
+    if (warningMessage) warningMessage.textContent = "";
+    [downloadBtn, copyBtn].forEach((btn) => {
+      if (!btn) return;
+      btn.disabled = true;
+      btn.onclick = null;
+    });
+    lastToolpath = { moves: [] };
+    lastGcodeMoveLines = [];
+    jobHasErrors = false;
+    checkPanel?.replaceChildren();
+    document.getElementById("job-check-wrap")?.classList.add("hidden");
+    lastGenerationSnapshot = null;
+    stopPlayback();
+    playbackElapsedMs = 0;
+    updatePlaybackButtonsState();
+    if (previewCanvas) renderPreview(lastToolpath, previewCanvas, currentPreviewView);
+    updateGcodeLineHighlight();
+    updateRegenerateIndicator();
+  }
+
+  const checkPanel = document.getElementById("job-check");
+  let jobHasErrors = false;
+
+  /** Materiaal, kopieën en controle toepassen op de complete job. */
+  function finishJob(stepResults) {
+    const job = readJobSettings();
+    const { steps, count } = applyCopies(stepResults, job);
+    const gcode = jobToolpathsToGcode(steps);
+    const merged = mergeChainToolpaths(steps);
+    merged.stock = getStockBox(job, steps[0].params.originParams);
+    const checks = checkJob(steps, job);
+    if (count > 1) checks.unshift({ level: "info", text: t("check.copies", { n: count }) });
+    jobHasErrors = checks.some((c) => c.level === "error");
+    if (checkPanel) {
+      checkPanel.replaceChildren(...checks.map(({ level, text }) => {
+        const li = document.createElement("li");
+        li.className = `job-check-item job-check-item--${level}`;
+        li.textContent = text;
+        return li;
+      }));
+    }
+    document.getElementById("job-check-wrap")?.classList.remove("hidden");
+    return { steps, gcode, merged };
+  }
+
+  /** Bij een fout in de controle eerst bevestigen. */
+  function confirmUnsafeJob() {
+    return !jobHasErrors || window.confirm(t("check.confirm"));
+  }
+
+  /** Waarschuwingen die de G-code niet blokkeren. */
+  function showGenerationWarnings(paramsList) {
+    const warnings = [...importWarnings];
+    paramsList.forEach(({ originParams, cutParams }) => {
+      if (originParams.zOrigin === ZOrigin.STOCK_BOTTOM && cutParams.totalDepth > originParams.stockThickness + 1e-6) {
+        warnings.push(t("warning.cutsIntoBed"));
+      }
+    });
+    if (warningMessage) warningMessage.textContent = [...new Set(warnings)].join(" ");
+  }
+
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (errorMessage) errorMessage.textContent = "";
+    clearGeneratedOutput();
+    importWarnings = [];
 
     try {
       if (isChainModeEnabled()) {
@@ -11924,8 +11934,8 @@ function setupUI() {
           stepResults.push({ toolpath, params: validation.params });
         }
         if (chainActiveStepId) loadChainStepToForm(chainActiveStepId);
-        const mergedToolpath = mergeChainToolpaths(stepResults);
-        const gcode = jobToolpathsToGcode(stepResults);
+        const { steps, gcode, merged: mergedToolpath } = finishJob(stepResults);
+        showGenerationWarnings(stepResults.map((r) => r.params));
         lastToolpath = mergedToolpath;
 
         stopPlayback();
@@ -11943,7 +11953,7 @@ function setupUI() {
         const gcodeEstimateEl = document.getElementById("gcode-estimate");
         if (gcodeEstimateEl) {
           let totalMinutes = 0;
-          stepResults.forEach((sr) => {
+          steps.forEach((sr) => {
             totalMinutes += estimateMillingTime(sr.toolpath, sr.params.cutParams).totalMinutes;
           });
           gcodeEstimateEl.textContent = t("preview.estimatedTime", {
@@ -11961,13 +11971,14 @@ function setupUI() {
         if (downloadBtn) {
           downloadBtn.disabled = false;
           downloadBtn.onclick = () => {
+            if (!confirmUnsafeJob()) return;
             const ts = getGcodeTimestamp();
             promptAndDownloadGcode(`gcode_job_${chainJobSteps.length}steps_${ts}.nc`, gcode);
           };
         }
         if (copyBtn) {
           copyBtn.disabled = false;
-          copyBtn.onclick = () => copyGcodeToClipboard(gcode);
+          copyBtn.onclick = () => { if (confirmUnsafeJob()) copyGcodeToClipboard(gcode); };
         }
         return;
       }
@@ -11997,17 +12008,6 @@ function setupUI() {
       const validation = validateInputs(raw);
       if (!validation.ok) {
         if (errorMessage) errorMessage.textContent = validation.errors.join(" ");
-        if (gcodeOutput) gcodeOutput.value = "";
-        const gcodeEstimateEl = document.getElementById("gcode-estimate");
-        if (gcodeEstimateEl) gcodeEstimateEl.textContent = "";
-        if (downloadBtn) downloadBtn.disabled = true;
-        if (copyBtn) copyBtn.disabled = true;
-        lastToolpath = { moves: [] };
-        stopPlayback();
-        playbackElapsedMs = 0;
-        updatePlaybackButtonsState();
-        if (previewCanvas) renderPreview(lastToolpath, previewCanvas, currentPreviewView);
-        updateGcodeLineHighlight();
         return;
       }
 
@@ -12021,9 +12021,9 @@ function setupUI() {
         }
       }
 
-      const toolpath = generateToolpath(validation.params);
+      const { gcode, merged: toolpath } = finishJob([{ toolpath: generateToolpath(validation.params), params: validation.params }]);
       lastToolpath = toolpath;
-      const gcode = toolpathToGcode(toolpath, validation.params);
+      showGenerationWarnings([validation.params]);
 
       stopPlayback();
       playbackElapsedMs = 0;
@@ -12055,21 +12055,35 @@ function setupUI() {
       if (downloadBtn) {
         downloadBtn.disabled = false;
         downloadBtn.onclick = () => {
-          promptAndDownloadGcode(getSuggestedGcodeFilename(raw), gcode);
+          if (confirmUnsafeJob()) promptAndDownloadGcode(getSuggestedGcodeFilename(raw), gcode);
         };
       }
       if (copyBtn) {
         copyBtn.disabled = false;
         copyBtn.onclick = () => {
-          copyGcodeToClipboard(gcode);
+          if (confirmUnsafeJob()) copyGcodeToClipboard(gcode);
         };
       }
     } catch (e) {
+      clearGeneratedOutput();
+      // Bij een fout halverwege staat het formulier nog op een andere stap.
+      if (isChainModeEnabled() && chainActiveStepId) loadChainStepToForm(chainActiveStepId);
       const msg = e instanceof Error ? e.message : String(e);
       const isCompleteMessage = e instanceof Error && e.dxfProcessingError;
       if (errorMessage) errorMessage.textContent = isCompleteMessage ? msg : t("error.generateFailed") + msg;
     }
   });
+
+  const copiesModeSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById("copies-mode"));
+  function updateCopiesVisibility() {
+    const mode = copiesModeSelect?.value ?? "off";
+    document.querySelectorAll(".copies-grid-only").forEach((row) => row.classList.toggle("hidden", mode !== "grid"));
+    document.querySelectorAll(".copies-any").forEach((row) => row.classList.toggle("hidden", mode === "off"));
+    document.querySelectorAll(".copies-fill-only").forEach((row) => row.classList.toggle("hidden", mode !== "fill"));
+  }
+  copiesModeSelect?.addEventListener("change", updateCopiesVisibility);
+  updateCopiesVisibility();
+  initToolLibraryUI();
 
   // init defaults
   syncFormUIFromChainStep = () => {

@@ -109,3 +109,15 @@ Import a `.dxf` file and machine detected closed contours.
 - Use the DXF file picker.
 - Choose orientation (0, 90, -90, 180 degrees).
 - Use contour workflows; DXF pocket behavior has limitations (see troubleshooting).
+
+## V-carve Letters
+
+Choose **V-carve** as letter operation and enter the V-bit angle, tip width and diameter. Total depth is the maximum depth.
+
+## Pockets with Islands
+
+Contours inside an imported pocket stay standing. A contour inside an island is milled out again.
+
+## Multiple Pieces
+
+**Grid** repeats the whole job (all steps). **Fill the sheet** places as many pieces as fit in a rectangular grid and centers them on the stock.

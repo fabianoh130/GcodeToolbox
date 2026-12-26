@@ -19,7 +19,7 @@ Choose where XY zero is placed relative to your geometry:
 Choose Z reference:
 
 - **Stock top** (`Z0` at material top)
-- **Stock bottom** (`Z0` at material bottom/bed)
+- **Stock bottom** (`Z0` at material bottom/bed). Fill in **Stock thickness**: cuts are measured down from the top of the stock, for every chained step
 
 ### Z Offset (Advanced)
 
@@ -60,3 +60,9 @@ Use this to keep multiple machine presets or share setup baselines.
 - Confirm machine coordinate system before every job.
 - Dry-run after changing origin mode, mirroring, or coolant options.
 - Keep one tested settings profile per machine/controller.
+
+## Machine Travel, Maximum Feed and Arcs
+
+- **Machine travel X/Y/Z** is used by the check before download.
+- **Maximum feed** gives a warning in the feed calculator.
+- **Use arcs (G2/G3)** makes files much shorter. Off by default; do a dry run the first time.

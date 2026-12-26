@@ -2,12 +2,12 @@
 
 ## DXF Workflow
 
-Use `DXF (contours)` when your geometry comes from CAD.
+Use `DXF/SVG (contours)` when your geometry comes from CAD.
 
 ### Supported Flow
 
-1. Select **DXF (contours)** in operation type.
-2. Click **Choose file** and load a `.dxf`.
+1. Select **DXF/SVG (contours)** in operation type.
+2. Click **Choose file** and load a `.dxf` or `.svg`.
 3. Select orientation (0, 90, -90, 180).
 4. Set tool/cutting parameters.
 5. Generate and inspect preview.
@@ -20,13 +20,13 @@ Best results with:
 - Closed contours
 - Clean, non-self-intersecting shapes
 
-The parser targets contour-based machining. Invalid or unsupported entities can fail processing.
+Supported: LINE, ARC, CIRCLE, ELLIPSE, SPLINE (non-rational), POLYLINE and LWPOLYLINE. Loose lines and arcs are joined when their ends are within 0.01 mm. Units in the file are converted to mm. Skipped entities (such as blocks) are reported.
 
-### DXF Limitations to Keep in Mind
+### Pockets, Holes and Separate Parts
 
-- Pocket for DXF is limited/not available in some contour scenarios.
-- Multiple contour combinations can block inside/pocket behavior.
-- If offsets fail, the tool may be too large for narrow sections.
+- Pocket: contours inside the pocket stay standing as islands. A contour inside an island is milled out again.
+- Outside contour: holes inside a part are cut on the inside, separate parts are each cut on the outside.
+- If offsets fail, the tool may be too large for narrow sections. Passages narrower than the tool are left uncut.
 
 ## Text Engraving Workflow
 
@@ -37,24 +37,16 @@ Use `Letters (engraving)` to generate text toolpaths.
 1. Select **Letters (engraving)**.
 2. Enter text.
 3. Set letter size and orientation.
-4. Choose suitable tool diameter.
+4. Choose outline or V-carve.
 5. Generate and validate.
 
-### Font Loading Behavior
+### V-carve
 
-The tool attempts font loading in fallback order so text engraving can still work in different environments.
+Choose **V-carve** as letter operation. The depth follows the width of the letter, up to the total depth. Fill in the angle, tip width and diameter of the V-bit. Use a separate file for steps with another tool.
 
-## Full Offline Text Engraving
+## Offline Use
 
-For fully offline use:
-
-1. Put `Roboto-Black.ttf` in `fonts/`.
-2. Run:
-   - `node scripts/fetch-font-base64.js`
-3. Include generated file in `index.html` before `main.js`:
-   - `<script src="font-base64.js"></script>`
-
-This removes internet dependency for font retrieval.
+The libraries and engraving font are included, so everything works without internet, also via `file://`.
 
 ## Quality Tips for DXF and Text
 
