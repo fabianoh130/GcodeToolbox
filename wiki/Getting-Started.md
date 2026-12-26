@@ -3,8 +3,8 @@
 ## Requirements
 
 - A modern browser (Chrome, Edge, Firefox, or similar)
-- Local project files (at least `index.html`, `main.js`, `styles.css`, `translations.js`)
-- Optional internet connection (for external script CDNs and online font fallback)
+- All project files and folders, kept together
+- No internet connection needed
 
 ## Open the Tool
 
@@ -34,9 +34,9 @@ These preferences are stored in your browser and restored automatically next tim
    - Feedrate
    - Safe Z height
    - Optional advanced parameters (stepover, entry method, finishing pass)
-5. Set origin settings (XY and Z origin).
+5. Set origin settings (XY and Z origin) and, optionally, the stock size and number of pieces.
 6. Click **Generate gcode**.
-7. Inspect preview and output text.
+7. Inspect the preview, the check before download and the output text.
 8. Export with **Download .nc** or **Copy to clipboard**.
 
 ## Recommended Defaults for New Users
@@ -46,12 +46,6 @@ These preferences are stored in your browser and restored automatically next tim
 - Use conservative feeds and shallow total depth for first tests.
 - Keep **Safe height Z** high enough to clear clamps and stock.
 
-## Optional Offline Text Engraving Setup
+## Offline Use
 
-If you need text engraving without internet:
-
-1. Place `Roboto-Black.ttf` in `fonts/`.
-2. Optional: run `node scripts/fetch-font-base64.js`.
-3. Add `<script src="font-base64.js"></script>` in `index.html` before `main.js`.
-
-This allows letter engraving to work fully offline, including `file://` usage.
+The libraries and engraving font are included, so everything works without internet, also via `file://`.

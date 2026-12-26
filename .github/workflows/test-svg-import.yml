@@ -1,18 +1,20 @@
-name: Test SVG import
+name: Tests
 
 on:
   push:
     branches: [main, 'cursor/**']
     paths:
-      - 'svg-import.js'
+      - '*.js'
+      - 'vendor/**'
       - 'samples/svg/**'
-      - 'scripts/test-svg-import.js'
+      - 'scripts/**'
       - '.github/workflows/test-svg-import.yml'
   pull_request:
     paths:
-      - 'svg-import.js'
+      - '*.js'
+      - 'vendor/**'
       - 'samples/svg/**'
-      - 'scripts/test-svg-import.js'
+      - 'scripts/**'
       - '.github/workflows/test-svg-import.yml'
 
 jobs:
@@ -30,3 +32,6 @@ jobs:
 
       - name: Run SVG import smoke tests
         run: node scripts/test-svg-import.js
+
+      - name: Run G-code regression tests
+        run: node scripts/test-gcode.js

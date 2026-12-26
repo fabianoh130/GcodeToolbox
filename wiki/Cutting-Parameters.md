@@ -68,3 +68,7 @@ For first tests on unknown setups:
 - Higher safe Z for clamp clearance
 
 Then optimize after validating motion in simulation and test cuts.
+
+## Tool Library and Feed Calculator
+
+Feed = rpm x flutes x chip load. Settings are saved per tool and per material in this browser; use the settings export as a backup. The built-in starting values are a percentage of the tool diameter: always compare them with the manufacturer's chart.

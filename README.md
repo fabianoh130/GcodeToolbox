@@ -4,6 +4,17 @@ This is a webapp that will help you generate gcode for simple operations in a fa
 <img width="100%" alt="Gcode v2" src="https://github.com/user-attachments/assets/87435c04-079e-4ce7-971b-fc817221a78f" />
 
 
+# What it can do
+* **Shapes**: circle, rectangle, ellipse, hexagon and slot, as pocket or contour (with tabs)
+* **Facing**, **counterbore holes**, **hole patterns** and **thread milling**
+* **DXF/SVG import**: contours, engraving and pockets with islands
+* **Letters**: outline engraving or V-carve
+* **Chain** several steps into one file (one tool per file, there is no tool change)
+* **Multiple pieces** in a grid, or fill the whole sheet
+* **Tool library** with settings per material and a feed calculator
+* **Preview** with stock and playback, and a **check before download**
+* mm and inch, in English, Dutch, German, French and Spanish
+
 # How to use this app
 This app is designed as a webpage. This was done to make it easy to run without any advanced technical knowledge and still be compatible across operating systems. There are 2 ways to use this app:
 
@@ -11,7 +22,7 @@ This app is designed as a webpage. This was done to make it easy to run without 
 The latest version of the web app can be viewed online [here (GitHub Pages).](https://fabianoh130.github.io/GcodeToolbox/).
 
 ## Offline (local)
-To use this app offline simply download the .zip and extract it. Afterwards you can open the index.html with your browser. An internet connection should not be needed for this app. 
+To use this app offline simply download the .zip and extract it. Afterwards you can open the index.html with your browser. Keep all files and folders together. No internet connection is needed: all libraries and the font are included. 
 Once in the app use the parameters to choose and configure your operation and click the generate button. Afterwards you get the possibility to download the file or simply copy the gcode and open it with your machine. Enjoy!
 
 
@@ -23,15 +34,75 @@ Im still working on this project. If you encounter any bugs or have ideas for ne
 Things im considering doing in the future versions:
 * Open for suggestions ...
 
+# Development
+The app is plain HTML, CSS and JavaScript without a build step.
+
+| File | Contents |
+| --- | --- |
+| `main.js` | Form, toolpaths, preview and G-code output |
+| `toolpath-regions.js` | Pockets with islands and V-carve |
+| `job-check.js` | Stock, multiple pieces and the check before download |
+| `tool-library.js` | Tool library and feed calculator |
+| `svg-import.js` | SVG import |
+| `translations.js` | All texts |
+| `vendor/` | Bundled libraries, see `vendor/README.md` |
+
+Run the tests with Node.js. They check the generated G-code itself and also run on GitHub:
+
+```
+node scripts/test-gcode.js
+```
+
 # Support this project
 If you like this project and want to support me, feel free to do so via [this link](https://ko-fi.com/fabianoh130).
 
 # Disclaimer
 Always review the generated code before running it on your machine.
 
+The check before download does not know about clamps, the tool holder or pre-drilled holes for thread milling. It does not replace a simulator or a dry run. The feed calculator gives starting values: compare them with the manufacturer's chart.
+
 This project was created out of my own need for a practical toolbox, and I want to make it available for others. I am not responsible for any damage, errors, or issues caused by using this app or the code it generates. Use it at your own risk.
 
 # Version
+
+## 4.5.0
+New
+* **Check before download**: simulates the job and reports rapid moves through material, cutting below the stock, shapes that do not fit and jobs larger than the machine travel. Downloading with errors asks for confirmation
+* **Stock** length, width, thickness and zero point, shown in the preview. Thickness is required when Z0 = bottom / bed
+* **Multiple pieces**: a grid, or fill the sheet with as many pieces as fit
+* **Pockets with islands** from DXF/SVG
+* **V-carve letters**: depth follows the width of the letter, with a flat bottom where the letter is too wide
+* **Tool library** with settings per material and a **feed calculator** (rpm x flutes x chip load)
+* Machine travel and maximum feed in Machine settings; the settings export includes the tool library
+
+Safety fixes
+* Fixed imported pockets being cut **outside** the line when the contour was drawn counter-clockwise (including every circle)
+* Fixed the safe height ignoring the Z origin and Z offset: with Z0 = bottom the tool could move below the top of the stock
+* Chained steps with Z0 = bottom now share the same stock thickness, so shallower steps start at the top of the stock
+* Fixed imported pockets with a narrow passage only cutting one side, and strips left uncut with a stepover above 50%
+* Separate parts next to each other in one file are now all cut on the outside; only real holes are cut on the inside
+* Ramp entry in imported pockets now follows the pocket, so it no longer cuts into the wall
+* Generated G-code is always cleared when generating fails, so old code can no longer be downloaded
+
+Import
+* DXF: lines, arcs and open polylines are joined into closed contours; added POLYLINE, ELLIPSE and SPLINE
+* DXF: units in the file (inch, foot, cm, m) are converted to mm. If you scaled inch files by hand, set the scale back to 100%
+* Skipped entities and open lines are now reported
+
+G-code
+* **Use arcs (G2/G3)** is back in Machine settings, with rewritten arc fitting (max 0.01 mm deviation, off by default)
+* Comments no longer contain nested parentheses or non-ASCII characters (both can cause errors on GRBL)
+* Spindle speed can now also be set in Simple mode; a comment is added when no speed is set
+* Outline engraving no longer writes a made-up tool diameter
+
+Interface
+* Tool diameter, depth and stepover are remembered when switching between facing, letters, thread milling and other operations
+* Thread milling defaults now work (4 mm tool for M6); duplicate error message removed
+* Feed rates that are not a multiple of 50 no longer block generating
+* Corner radius hidden for facing; smoother rounded corners
+* Playback highlights the right G-code line, also with coolant, chained steps and arcs
+* Works fully offline: libraries and the engraving font are included
+* Added missing German, French and Spanish translations
 
 ## 4.4.6
 * Fixed app not generating G-code (setupUI crashed on pecking visibility during init)

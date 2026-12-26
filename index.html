@@ -5,14 +5,14 @@
   <title data-i18n="page.title">Gcode toolbox</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-  <link rel="stylesheet" href="styles.css?v=4.4.6" />
+  <link rel="stylesheet" href="styles.css?v=4.5.0" />
 </head>
 <body data-chain-mode="on">
   <div class="app">
     <header class="app-header">
       <div class="app-header-inner">
         <div>
-          <h1><span data-i18n="header.title">Gcode toolbox</span> <a href="https://github.com/fabianoh130/GcodeToolbox" target="_blank" rel="noopener noreferrer" class="app-version" data-i18n-title="header.checkForUpdates" title="Check for updates">v4.4.6</a></h1>
+          <h1><span data-i18n="header.title">Gcode toolbox</span> <a href="https://github.com/fabianoh130/GcodeToolbox" target="_blank" rel="noopener noreferrer" class="app-version" data-i18n-title="header.checkForUpdates" title="Check for updates">v4.5.0</a></h1>
         </div>
         <div class="settings-menu-wrapper">
           <button
@@ -290,6 +290,7 @@
                 <label for="letter-mode" data-i18n="form.letterMode">Letterbewerking</label>
                 <select id="letter-mode" name="letter-mode">
                   <option value="outline" data-i18n="form.letterModeOutline">Outline (omtrek van de letters)</option>
+                  <option value="vcarve" data-i18n="form.letterModeVcarve">V-carve (uitgesneden met V-frees)</option>
                 </select>
               </div>
               <div class="field-row shape-field shape-letters hidden">
@@ -688,6 +689,18 @@
 
           <fieldset>
             <legend data-i18n="form.cutLegend">Frees &amp; snijparameters</legend>
+            <div id="tool-select-row" class="field-row">
+              <label for="tool-select" data-i18n="tools.tool">Frees</label>
+              <select id="tool-select"><option value=""></option></select>
+            </div>
+            <div class="field-row">
+              <label for="material-select" data-i18n="tools.material">Materiaalsoort</label>
+              <select id="material-select"></select>
+            </div>
+            <div class="field-row">
+              <span class="field-label"></span>
+              <button type="button" id="tool-library-btn" class="tool-library-btn" data-i18n="tools.open">Frezen &amp; voeding berekenen</button>
+            </div>
             <div id="tool-diameter-row" class="field-row">
               <label for="tool-diameter" data-i18n="form.toolDiameter">Freesdiameter (mm)</label>
               <div class="input-with-stepper" data-step="0.5" data-min="0.1">
@@ -703,6 +716,29 @@
             </div>
             <div id="tool-diameter-thread-hint" class="field-row hidden" aria-live="polite">
               <p class="outline-hint outline-hint--warning" data-i18n="form.threadToolDiameterHint">Deze berekening gaat ervan uit dat de tand van je frees de juiste vorm en diepte heeft. Controle van gereedschap en instellingen is je eigen verantwoordelijkheid.</p>
+            </div>
+            <div class="field-row vcarve-only hidden">
+              <label for="vbit-angle" data-i18n="form.vBitAngle">Hoek V-frees (°)</label>
+              <div class="input-with-stepper" data-step="5" data-min="5">
+                <input type="number" id="vbit-angle" min="5" step="any" value="60" />
+                <div class="stepper-buttons">
+                  <button type="button" class="stepper-btn stepper-down" data-i18n-aria-label="form.stepperLess">−</button>
+                  <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-row vcarve-only hidden">
+              <label for="vbit-tip" data-i18n="form.vBitTip">Puntbreedte V-frees (mm)</label>
+              <div class="input-with-stepper" data-step="0.1" data-min="0">
+                <input type="number" id="vbit-tip" min="0" step="any" value="0" />
+                <div class="stepper-buttons">
+                  <button type="button" class="stepper-btn stepper-down" data-i18n-aria-label="form.stepperLess">−</button>
+                  <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-row vcarve-only hidden">
+              <p class="outline-hint" data-i18n="form.vCarveHint">Totale diepte is hier de maximale diepte. Smalle delen worden vanzelf ondieper.</p>
             </div>
             <div id="total-depth-row" class="field-row">
               <label for="total-depth" data-i18n="form.totalDepth">Totale diepte (mm)</label>
@@ -807,7 +843,7 @@
                 </div>
               </div>
             </div>
-            <div id="spindle-speed-row" class="field-row hidden" data-mode="advanced">
+            <div id="spindle-speed-row" class="field-row hidden">
               <label for="spindle-speed" data-i18n="form.spindleSpeed">Spindelsnelheid S (RPM)</label>
               <div class="input-with-stepper" data-step="100" data-min="1">
                 <input type="number" id="spindle-speed" min="1" step="any" value="12000" />
@@ -887,6 +923,92 @@
                   <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
                 </div>
               </div>
+            </div>
+          </fieldset>
+
+          <fieldset id="stock-fieldset">
+            <legend data-i18n="form.stockLegend">Materiaal &amp; aantal</legend>
+            <div class="field-row">
+              <label for="stock-length" data-i18n="form.stockLength">Lengte X (mm)</label>
+              <div class="input-with-stepper" data-step="10" data-min="0">
+                <input type="number" id="stock-length" min="0" step="any" value="" />
+                <div class="stepper-buttons">
+                  <button type="button" class="stepper-btn stepper-down" data-i18n-aria-label="form.stepperLess">−</button>
+                  <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-row">
+              <label for="stock-width" data-i18n="form.stockWidth">Breedte Y (mm)</label>
+              <div class="input-with-stepper" data-step="10" data-min="0">
+                <input type="number" id="stock-width" min="0" step="any" value="" />
+                <div class="stepper-buttons">
+                  <button type="button" class="stepper-btn stepper-down" data-i18n-aria-label="form.stepperLess">−</button>
+                  <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
+                </div>
+              </div>
+            </div>
+            <div id="stock-thickness-row" class="field-row">
+              <label for="stock-thickness" data-i18n="form.stockThickness">Materiaaldikte (mm)</label>
+              <div class="input-with-stepper" data-step="0.5" data-min="0">
+                <input type="number" id="stock-thickness" min="0" step="any" value="" />
+                <div class="stepper-buttons">
+                  <button type="button" class="stepper-btn stepper-down" data-i18n-aria-label="form.stepperLess">−</button>
+                  <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-row">
+              <label for="stock-origin" data-i18n="form.stockOrigin">Nulpunt op het materiaal</label>
+              <select id="stock-origin">
+                <option value="same" data-i18n="form.stockOriginSame">Zelfde als XY-origin</option>
+                <option value="center" data-i18n="form.stockOriginCenter">Midden</option>
+                <option value="bottom_left" data-i18n="form.xyOriginBottomLeft">Linksonder</option>
+                <option value="bottom_right" data-i18n="form.xyOriginBottomRight">Rechtsonder</option>
+                <option value="top_left" data-i18n="form.xyOriginTopLeft">Linksboven</option>
+                <option value="top_right" data-i18n="form.xyOriginTopRight">Rechtsboven</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="copies-mode" data-i18n="form.copies">Meerdere stuks</label>
+              <select id="copies-mode">
+                <option value="off" data-i18n="form.copiesOff">Eén stuk</option>
+                <option value="grid" data-i18n="form.copiesGrid">Raster</option>
+                <option value="fill" data-i18n="form.copiesFill">Plaat vullen</option>
+              </select>
+            </div>
+            <div class="field-row copies-grid-only hidden">
+              <label for="copies-x" data-i18n="form.copiesX">Aantal in X</label>
+              <div class="input-with-stepper" data-step="1" data-min="1">
+                <input type="number" id="copies-x" min="1" step="any" value="2" />
+                <div class="stepper-buttons">
+                  <button type="button" class="stepper-btn stepper-down" data-i18n-aria-label="form.stepperLess">−</button>
+                  <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-row copies-grid-only hidden">
+              <label for="copies-y" data-i18n="form.copiesY">Aantal in Y</label>
+              <div class="input-with-stepper" data-step="1" data-min="1">
+                <input type="number" id="copies-y" min="1" step="any" value="1" />
+                <div class="stepper-buttons">
+                  <button type="button" class="stepper-btn stepper-down" data-i18n-aria-label="form.stepperLess">−</button>
+                  <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-row copies-any hidden">
+              <label for="copies-gap" data-i18n="form.copiesGap">Tussenruimte (mm)</label>
+              <div class="input-with-stepper" data-step="1" data-min="0">
+                <input type="number" id="copies-gap" min="0" step="any" value="3" />
+                <div class="stepper-buttons">
+                  <button type="button" class="stepper-btn stepper-down" data-i18n-aria-label="form.stepperLess">−</button>
+                  <button type="button" class="stepper-btn stepper-up" data-i18n-aria-label="form.stepperMore">+</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-row copies-fill-only hidden">
+              <p class="outline-hint" data-i18n="form.copiesFillHint">Vult de plaat met zoveel mogelijk stuks en legt het geheel in het midden van het materiaal.</p>
             </div>
           </fieldset>
 
@@ -1013,6 +1135,7 @@
               </div>
 
               <div id="error-message" class="error-message" aria-live="polite"></div>
+              <div id="generate-warning" class="generate-warning" aria-live="polite"></div>
 
               <p class="toolbar-warning" data-i18n="footer.warning">
                 Let op: controleer altijd de gcode in een simulator en test met luchtfrees / zacht materiaal voordat je echt materiaal freest.
@@ -1054,6 +1177,10 @@
         </div>
 
         <h2 data-i18n="preview.gcodeTitle">Gegenereerde gcode</h2>
+        <div id="job-check-wrap" class="hidden">
+          <h3 class="job-check-title" data-i18n="check.title">Controle</h3>
+          <ul id="job-check" class="job-check" aria-live="polite"></ul>
+        </div>
         <p id="gcode-estimate" class="gcode-estimate" aria-live="polite"></p>
         <div class="gcode-output-wrapper">
           <div class="gcode-textarea-cell">
@@ -1116,6 +1243,83 @@
     </div>
   </div>
 
+  <div id="tool-library-overlay" class="first-visit-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tl-title">
+    <div class="first-visit-modal tool-library-modal">
+      <h2 id="tl-title" data-i18n="tools.title">Frezen &amp; voeding</h2>
+      <div class="tl-grid">
+        <div class="tl-field tl-field--wide">
+          <label for="tl-tool" data-i18n="tools.tool">Frees</label>
+          <select id="tl-tool"></select>
+        </div>
+        <div class="tl-field tl-field--wide">
+          <label for="tl-name" data-i18n="tools.name">Naam</label>
+          <input id="tl-name" type="text" maxlength="60" />
+        </div>
+        <div class="tl-field">
+          <label for="tl-type" data-i18n="tools.type">Type</label>
+          <select id="tl-type">
+            <option value="flat" data-i18n="tools.typeFlat">Recht</option>
+            <option value="vbit" data-i18n="tools.typeVbit">V-frees</option>
+          </select>
+        </div>
+        <div class="tl-field">
+          <label for="tl-diameter" data-i18n="tools.diameter">Diameter (mm)</label>
+          <input id="tl-diameter" type="number" min="0" step="any" />
+        </div>
+        <div class="tl-field">
+          <label for="tl-flutes" data-i18n="tools.flutes">Snijkanten</label>
+          <input id="tl-flutes" type="number" min="1" step="1" />
+        </div>
+        <div class="tl-field tl-vbit-only hidden">
+          <label for="tl-angle" data-i18n="form.vBitAngle">Hoek V-frees (°)</label>
+          <input id="tl-angle" type="number" min="0" step="any" />
+        </div>
+        <div class="tl-field tl-vbit-only hidden">
+          <label for="tl-tip" data-i18n="tools.tip">Puntbreedte (mm)</label>
+          <input id="tl-tip" type="number" min="0" step="any" />
+        </div>
+      </div>
+      <div class="tl-grid tl-grid--material">
+        <div class="tl-field tl-field--wide">
+          <label for="tl-material" data-i18n="tools.material">Materiaalsoort</label>
+          <div class="tl-inline">
+            <select id="tl-material"></select>
+            <button type="button" id="tl-add-material-btn" class="dxf-support-secondary-btn" data-i18n-title="tools.addMaterial" data-i18n-aria-label="tools.addMaterial">+</button>
+          </div>
+        </div>
+        <div class="tl-field">
+          <label for="tl-rpm" data-i18n="tools.rpm">Toerental (rpm)</label>
+          <input id="tl-rpm" type="number" min="0" step="any" />
+        </div>
+        <div class="tl-field">
+          <label for="tl-chip" data-i18n="tools.chip">Spaandikte (mm)</label>
+          <input id="tl-chip" type="number" min="0" step="any" />
+        </div>
+        <div class="tl-field">
+          <label for="tl-stepdown" data-i18n="tools.stepdown">Diepte per laag (mm)</label>
+          <input id="tl-stepdown" type="number" min="0" step="any" />
+        </div>
+        <div class="tl-field">
+          <label for="tl-stepover" data-i18n="tools.stepover">Stepover (%)</label>
+          <input id="tl-stepover" type="number" min="0" step="any" />
+        </div>
+      </div>
+      <div class="tl-result">
+        <span data-i18n="tools.feed">Voeding</span>
+        <output id="tl-feed" class="tl-feed" for="tl-rpm tl-chip tl-flutes">-</output>
+        <button type="button" id="tl-suggest-btn" class="dxf-support-secondary-btn" data-i18n="tools.suggest">Startwaarden</button>
+      </div>
+      <p id="tl-feed-hint" class="tl-hint" aria-live="polite"></p>
+      <p id="tl-status" class="tl-status" aria-live="polite"></p>
+      <div class="tl-actions">
+        <button type="button" id="tl-delete-btn" class="dxf-support-secondary-btn" data-i18n="tools.delete">Verwijderen</button>
+        <button type="button" id="tl-save-btn" class="dxf-support-secondary-btn" data-i18n="tools.save">Opslaan</button>
+        <button type="button" id="tl-close-btn" class="dxf-support-secondary-btn" data-i18n="common.close">Sluiten</button>
+        <button type="button" id="tl-use-btn" class="first-visit-dismiss-btn" data-i18n="tools.use">Gebruik in job</button>
+      </div>
+    </div>
+  </div>
+
   <div id="machine-settings-overlay" class="first-visit-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="machine-settings-title">
     <div class="first-visit-modal machine-settings-modal">
       <h2 id="machine-settings-title" data-i18n="settings.machineSettings">Machine settings</h2>
@@ -1169,29 +1373,59 @@
           </span>
         </label>
       </div>
+      <div class="field-row field-row--inline">
+        <span class="field-label" data-i18n="machine.useArcs">Use arcs (G2/G3)</span>
+        <label class="toggle-btn-label">
+          <input type="checkbox" id="use-arcs-enabled" class="toggle-btn-input" />
+          <span class="toggle-btn">
+            <span class="toggle-btn-no" data-i18n="form.off">Uit</span>
+            <span class="toggle-btn-yes" data-i18n="form.on">Aan</span>
+          </span>
+        </label>
+      </div>
+      <div class="field-row field-row--inline">
+        <label class="field-label" for="machine-size-x" data-i18n="machine.sizeX">Machinebereik X (mm)</label>
+        <input type="number" id="machine-size-x" min="0" step="any" />
+      </div>
+      <div class="field-row field-row--inline">
+        <label class="field-label" for="machine-size-y" data-i18n="machine.sizeY">Machinebereik Y (mm)</label>
+        <input type="number" id="machine-size-y" min="0" step="any" />
+      </div>
+      <div class="field-row field-row--inline">
+        <label class="field-label" for="machine-size-z" data-i18n="machine.sizeZ">Machinebereik Z (mm)</label>
+        <input type="number" id="machine-size-z" min="0" step="any" />
+      </div>
+      <div class="field-row field-row--inline">
+        <label class="field-label" for="machine-max-feed" data-i18n="machine.maxFeed">Maximale voeding (mm/min)</label>
+        <input type="number" id="machine-max-feed" min="0" step="any" />
+      </div>
       <div class="machine-settings-actions">
         <button type="button" id="machine-settings-close" class="first-visit-dismiss-btn" data-i18n="common.close">Close</button>
       </div>
     </div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/opentype.js@1.3.4/dist/opentype.min.js"></script>
-  <script src="svg-import.js?v=4.4.6"></script>
-  <script src="https://cdn.jsdelivr.net/npm/dxf-parser@1.1.2/dist/dxf-parser.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/clipper-lib@6.4.2/clipper.js"></script>
+  <script src="vendor/opentype.min.js"></script>
+  <script src="svg-import.js?v=4.5.0"></script>
+  <script src="vendor/dxf-parser.js"></script>
+  <script src="vendor/clipper.js"></script>
   <script src="https://storage.ko-fi.com/cdn/scripts/overlay-widget.js"></script>
   <script>
-    kofiWidgetOverlay.draw('fabianoh130', {
+    if (window.kofiWidgetOverlay) kofiWidgetOverlay.draw('fabianoh130', {
       'type': 'floating-chat',
       'floating-chat.donateButton.text': 'Support me',
       'floating-chat.donateButton.background-color': '#00b9fe',
       'floating-chat.donateButton.text-color': '#fff'
     });
   </script>
-  <script src="translations.js?v=4.4.6"></script>
-  <!-- Optioneel: na "node scripts/fetch-font-base64.js" uitvoeren kun je de regel hieronder inschakelen voor volledig offline lettergravering -->
-  <!-- <script src="font-base64.js"></script> -->
-  <script src="main.js?v=4.4.6"></script>
+  <script src="translations.js?v=4.5.0"></script>
+  <!-- Lettertype voor lettergravering, ingebakken zodat het ook via file:// werkt -->
+  <script src="font-base64.js?v=4.5.0"></script>
+  <script src="vendor/delaunator.min.js"></script>
+  <script src="toolpath-regions.js?v=4.5.0"></script>
+  <script src="job-check.js?v=4.5.0"></script>
+  <script src="tool-library.js?v=4.5.0"></script>
+  <script src="main.js?v=4.5.0"></script>
 </body>
 </html>
 
