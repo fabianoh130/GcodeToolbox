@@ -71,7 +71,7 @@ Then optimize after validating motion in simulation and test cuts.
 
 ## Tool Library and Feed Calculator
 
-Feed = rpm x flutes x chip load. Settings are saved per tool and per material in this browser; use the settings export as a backup. The built-in starting values are a percentage of the tool diameter: always compare them with the manufacturer's chart.
+Feed = rpm x flutes x chip load. Settings are saved per tool and per material in this browser; use the settings export as a backup. The built-in starting values are a percentage of the tool diameter up to 8 mm. Above that, chip load stays the same and the depth per pass decreases, so the load on the machine does not keep growing: always compare them with the manufacturer's chart.
 
 ### Recommended Rpm
 

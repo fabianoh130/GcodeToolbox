@@ -371,6 +371,16 @@ const tests = {
     const s = call("suggestToolSettings", { diameterMm: 6, flutes: 2 }, "softwood", { maxFeedMm: 2000 });
     assert(call("computeFeedMm", s.rpm, 2, s.chipMm) <= 2000);
   },
+  "Grote frezen worden niet zwaarder belast dan 8 mm": () => {
+    const s = (diameterMm, material) => call("suggestToolSettings", { diameterMm, flutes: 2 }, material);
+    near([s(6, "hardwood").chipMm, s(6, "hardwood").stepdownMm], [0.12, 2.1], 1e-6); // ongewijzigd
+    near([s(8, "hardwood").chipMm, s(8, "hardwood").stepdownMm], [0.16, 2.8], 1e-6);
+    near([s(25, "hardwood").chipMm, s(25, "hardwood").stepdownMm], [0.16, 0.9], 1e-6);
+    ["softwood", "hardwood", "plywood", "mdf", "acrylic", "hdpe", "aluminium"].forEach((m) => {
+      const load = (d) => s(d, m).stepdownMm * d * s(d, m).chipMm;
+      [10, 12, 20, 25, 40, 60].forEach((d) => assert(load(d) <= load(8) * 1.15, `${m} ${d} mm te zwaar`));
+    });
+  },
   "Voedingcalculator en bibliotheek": () => {
     near([call("computeFeedMm", 18000, 2, 0.12)], [4320], 1e-6);
     assert.strictEqual(call("getDepthChipFactor", 6, 6), 1);

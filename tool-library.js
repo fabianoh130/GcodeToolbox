@@ -19,6 +19,11 @@ const TOOL_MATERIALS = {
   hdpe: { chip: 0.03, down: 0.5, over: 45, vc: 350, vcMax: 500 },
   aluminium: { chip: 0.01, down: 0.1, over: 30, vc: 250, vcMax: 350 },
 };
+/**
+ * Tot deze diameter groeien spaandikte en laagdiepte mee. Daarboven blijft de spaandikte gelijk en
+ * neemt de diepte af, zodat de spaandoorsnede (diepte × breedte) en dus de belasting niet verder oploopt.
+ */
+const FULL_LOAD_DIAMETER_MM = 8;
 /** HSS verdraagt minder snijsnelheid dan hardmetaal. */
 const HSS_SPEED_FACTOR = 0.5;
 /** Aangenomen maximum zolang het spindelbereik niet is ingevuld. */
@@ -65,8 +70,9 @@ function getDepthChipFactor(stepdownMm, diameterMm) {
 function suggestToolSettings(tool, material, limits) {
   const base = TOOL_MATERIALS[material] ?? TOOL_MATERIALS.hardwood;
   const round = (v, step) => Math.max(step, Math.round(v / step) * step);
-  const stepdownMm = round(tool.diameterMm * base.down, 0.05);
-  const chipMm = round(tool.diameterMm * base.chip * getDepthChipFactor(stepdownMm, tool.diameterMm), 0.001);
+  const loadDiameter = Math.min(tool.diameterMm, FULL_LOAD_DIAMETER_MM);
+  const stepdownMm = round(loadDiameter * base.down * (loadDiameter / tool.diameterMm), 0.05);
+  const chipMm = round(loadDiameter * base.chip * getDepthChipFactor(stepdownMm, tool.diameterMm), 0.001);
   return {
     rpm: recommendRpm(tool, material, chipMm, limits).rpm,
     chipMm,
