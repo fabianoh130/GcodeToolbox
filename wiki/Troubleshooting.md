@@ -80,7 +80,7 @@ Fix:
 ### "DXF parser not loaded."
 
 Cause:
-- External DXF parser script did not load.
+- The DXF parser file did not load.
 
 Fix:
 - Reload the page and check that the `vendor` folder is next to `index.html`.
@@ -93,10 +93,29 @@ Cause:
 Fix:
 - Re-export DXF from CAD as simple 2D geometry and retry.
 
-### "Pocket is not supported for DXF. Use Contour only."
+### "The file only contains open lines."
+
+Cause:
+- The lines do not form a closed shape. Ends must be within 0.01 mm of each other.
 
 Fix:
-- Switch operation to `Contour` for DXF.
+- Close the contour in CAD, or choose engraving.
+
+### "Skipped DXF entities that are not supported"
+
+Cause:
+- The file contains blocks (INSERT) or other entities the app cannot read.
+
+Fix:
+- Explode blocks in CAD and export again.
+
+### The imported part has the wrong size
+
+Cause:
+- The unit in the file is wrong. Files marked as inch, foot, cm or m are converted to mm.
+
+Fix:
+- Set the correct unit in CAD, or adjust **Scale**.
 
 ### Offset or contour-size errors for DXF
 
@@ -115,6 +134,33 @@ Behavior:
 
 Action:
 - Carefully inspect preview and generated G-code.
+
+## Check Before Download
+
+### "Rapid moves go through material"
+
+Fix:
+- Look at the line mentioned in the message. Check the safe height, Z origin and stock thickness. Do not run the file until this is solved.
+
+### "The tool goes ... below the stock"
+
+- A few tenths of a millimeter is normal when cutting through on a sacrificial board. More means the depth or stock thickness is wrong.
+
+### "The shape extends beyond the stock"
+
+- Check **Zero point on the stock** and the stock size.
+
+## Feed Calculator
+
+### The recommended rpm is much lower than expected
+
+Cause:
+- The maximum feed or spindle maximum in Machine settings limits it. The text next to the recommendation tells which one.
+
+### A saved tool still shows the old values
+
+Fix:
+- Open the tool, click **Starting values** and then **Save**.
 
 ## Copy/Download Issues
 

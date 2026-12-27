@@ -2273,3 +2273,66 @@ body[data-theme="dark"] .generate-warning {
   gap: 8px;
   margin-top: 14px;
 }
+
+.tl-advice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.first-visit-modal .tl-advice p.tl-hint {
+  flex: 1;
+  margin: 0;
+  color: var(--text-main);
+}
+
+/* Afspeelknoppen: naast elkaar op volle breedte; de snelheid zakt op smalle schermen naar een eigen regel. */
+.preview-playback-controls {
+  flex-wrap: wrap;
+}
+
+.preview-playback-controls .preview-view-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 100px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.preview-playback-controls .preview-speed-row {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+
+.preview-playback-controls .preview-speed-row input[type="range"] {
+  flex: 1 1 60px;
+  min-width: 0;
+}
+
+.playback-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: currentColor;
+}
+
+.playback-icon--pause,
+.is-playing .playback-icon--play {
+  display: none;
+}
+
+.is-playing .playback-icon--pause {
+  display: block;
+}
+
+@media (max-width: 600px) {
+  .preview-playback-controls .preview-view-btn {
+    min-height: 40px;
+  }
+
+  .preview-playback-controls .preview-speed-row {
+    flex-basis: 100%;
+  }
+}

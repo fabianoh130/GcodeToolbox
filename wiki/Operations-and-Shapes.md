@@ -10,9 +10,9 @@ You can choose:
 - **Facing**
 - **Letters (engraving)**
 - **Counterbore bolt**
-- **Patterned holes**
-- **Circular pattern holes**
-- **DXF (contours)**
+- **Thread milling**
+- **Hole patterns**
+- **DXF/SVG (contours)**
 
 Depending on your selection, the form shows only the relevant fields.
 
@@ -21,12 +21,12 @@ Depending on your selection, the form shows only the relevant fields.
 Available shapes:
 
 - Circle
-- Square
 - Rectangle
 - Ellipse
 - Hexagon
+- Slot
 
-For square and rectangle, you can also use rounded corners.
+For a rectangle, you can also use rounded corners.
 
 Then choose **Operation**:
 
@@ -62,7 +62,7 @@ Input fields:
 
 - Text
 - Letter size
-- Letter mode (currently outline)
+- Letter operation: outline or V-carve
 - Text orientation
 
 Tip: for fine lettering, use a small or V-shaped tool.
@@ -78,6 +78,10 @@ Main fields:
 - Bolt diameter
 
 The tool validates sensible geometry relationships (for example head diameter cannot be smaller than bolt diameter).
+
+## Thread Milling
+
+Mill a thread in a pre-drilled hole. Choose a preset or fill in the hole, major diameter, pitch and depth. The cutter must be smaller than the hole.
 
 ## Patterned Holes
 
@@ -102,13 +106,9 @@ Fields include:
 - Circle diameter
 - Optional center hole + center hole diameter
 
-## DXF (Contours)
+## DXF/SVG (Contours)
 
-Import a `.dxf` file and machine detected closed contours.
-
-- Use the DXF file picker.
-- Choose orientation (0, 90, -90, 180 degrees).
-- Use contour workflows; DXF pocket behavior has limitations (see troubleshooting).
+Import a `.dxf` or `.svg` file and machine the closed contours as contour, engraving or pocket. See [DXF and Text](DXF-and-Text.md).
 
 ## V-carve Letters
 

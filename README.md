@@ -1,7 +1,7 @@
 # Gcode toolbox
 This is a webapp that will help you generate gcode for simple operations in a fast way.
 
-<img width="100%" alt="Gcode v2" src="https://github.com/user-attachments/assets/87435c04-079e-4ce7-971b-fc817221a78f" />
+<img width="100%" alt="Gcode toolbox with a pocket with islands" src="docs/images/app.png" />
 
 
 # What it can do
@@ -11,7 +11,7 @@ This is a webapp that will help you generate gcode for simple operations in a fa
 * **Letters**: outline engraving or V-carve
 * **Chain** several steps into one file (one tool per file, there is no tool change)
 * **Multiple pieces** in a grid, or fill the whole sheet
-* **Tool library** with settings per material and a feed calculator
+* **Tool library** with settings per material and a **calculator** that recommends rpm and feed
 * **Preview** with stock and playback, and a **check before download**
 * mm and inch, in English, Dutch, German, French and Spanish
 
@@ -26,6 +26,13 @@ To use this app offline simply download the .zip and extract it. Afterwards you 
 Once in the app use the parameters to choose and configure your operation and click the generate button. Afterwards you get the possibility to download the file or simply copy the gcode and open it with your machine. Enjoy!
 
 
+
+## First time
+1. Open **Settings > Machine settings** and fill in the travel, maximum feed and spindle range of your machine.
+2. Open **Tools & feed calculator** to add your cutters. The recommended rpm and feed stay within those limits.
+3. Fill in the stock size, so the check before download can do its work.
+
+More explanation is in the [wiki folder](wiki/Home.md).
 
 # Bugs or ideas?
 Im still working on this project. If you encounter any bugs or have ideas for new functionality, please feel free to leave an issue and ill try to get back to you as soon as i can.
@@ -64,6 +71,13 @@ The check before download does not know about clamps, the tool holder or pre-dri
 This project was created out of my own need for a practical toolbox, and I want to make it available for others. I am not responsible for any damage, errors, or issues caused by using this app or the code it generates. Use it at your own risk.
 
 # Version
+
+## 4.5.1
+* The feed calculator now **recommends the rpm** from the workpiece material, tool diameter and tool material (carbide or HSS), limited by the spindle range and maximum feed of your machine. It used to start at a fixed 18000 rpm
+* Warning when the cutting speed is above the usual range
+* Lighter starting values for cutters above 8 mm: chip load no longer grows and the depth per pass decreases
+* Spindle minimum and maximum in Machine settings
+* Fixed the squeezed Play and Reset buttons on small screens; both now have a clear icon
 
 ## 4.5.0
 New

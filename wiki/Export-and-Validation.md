@@ -37,6 +37,8 @@ Before exporting/running:
 - Confirm tabs where required (contour jobs).
 - Confirm no obvious collisions or missed areas.
 
+Use **Play** and **Reset** to run through the toolpath. The matching G-code line is highlighted. The speed is a multiple of the feed rate.
+
 ## Controller and Shop-Floor Validation
 
 Before real cutting:
