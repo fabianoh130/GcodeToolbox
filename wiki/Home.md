@@ -16,19 +16,19 @@ This wiki explains how to use the tool from start to finish: setup, selecting op
 
 ## Wiki Pages
 
-- [Getting Started](Getting-Started)
-- [Operations and Shapes](Operations-and-Shapes)
-- [Cutting Parameters](Cutting-Parameters)
-- [Origins and Machine Settings](Origins-and-Machine-Settings)
-- [DXF and Text](DXF-and-Text)
-- [Export and Validation](Export-and-Validation)
-- [Troubleshooting](Troubleshooting)
+- [Getting Started](Getting-Started.md)
+- [Operations and Shapes](Operations-and-Shapes.md)
+- [Cutting Parameters](Cutting-Parameters.md)
+- [Origins and Machine Settings](Origins-and-Machine-Settings.md)
+- [DXF and Text](DXF-and-Text.md)
+- [Export and Validation](Export-and-Validation.md)
+- [Troubleshooting](Troubleshooting.md)
 
 ## Who This Tool Is For
 
 This tool is intended for users who want to generate 2D CNC G-code quickly for:
 
-- Basic shapes (circle, square, rectangle, ellipse, hexagon)
+- Basic shapes (circle, rectangle, ellipse, hexagon, slot)
 - Facing
 - Text engraving and V-carve
 - Counterbore bolt holes

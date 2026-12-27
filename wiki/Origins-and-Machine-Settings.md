@@ -36,10 +36,11 @@ Available toggles:
 - **Flood coolant (M8)**
 - **Mirror X-axis**
 - **Mirror Y-axis**
+- **Use arcs (G2/G3)**
 
 These options influence generated G-code behavior and comments.
 
-## Spindle Speed (Advanced)
+## Spindle Speed
 
 When spindle control is enabled, spindle speed field `S` is used in output.
 
@@ -50,7 +51,7 @@ When spindle control is enabled, spindle speed field `S` is used in output.
 
 From **Settings > Import/Export**:
 
-- **Export settings**: save machine configuration as JSON.
+- **Export settings**: save machine configuration and tool library as JSON.
 - **Import settings**: load a saved JSON profile.
 
 Use this to keep multiple machine presets or share setup baselines.
@@ -61,8 +62,9 @@ Use this to keep multiple machine presets or share setup baselines.
 - Dry-run after changing origin mode, mirroring, or coolant options.
 - Keep one tested settings profile per machine/controller.
 
-## Machine Travel, Maximum Feed and Arcs
+## Machine Limits and Arcs
 
 - **Machine travel X/Y/Z** is used by the check before download.
-- **Maximum feed** gives a warning in the feed calculator.
+- **Maximum feed**: the feed calculator lowers the recommended rpm to stay below it.
+- **Spindle minimum and maximum** limit the recommended rpm.
 - **Use arcs (G2/G3)** makes files much shorter. Off by default; do a dry run the first time.

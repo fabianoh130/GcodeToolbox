@@ -23,12 +23,16 @@ Use the gear icon (**Settings**) in the top-right:
 
 These preferences are stored in your browser and restored automatically next time.
 
+## Set Up Your Machine Once
+
+In **Settings > Machine settings**, fill in the machine travel, maximum feed and spindle minimum and maximum. The check before download and the feed calculator use these values.
+
 ## Basic Workflow
 
 1. Choose **Type operation** (for example: Shapes, Facing, Letters, DXF).
 2. Fill in geometry fields (dimensions, pattern values, or import DXF).
 3. Choose **Operation** (`Pocket` or `Contour`) where relevant.
-4. Fill in cutting parameters:
+4. Choose a saved tool, or use **Tools & feed calculator**, or fill in the cutting parameters yourself:
    - Tool diameter
    - Total depth
    - Feedrate
