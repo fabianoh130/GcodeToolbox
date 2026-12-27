@@ -1,7 +1,7 @@
 // main.js - G-code generator voor eenvoudige 2D-vormen
 
 /** App-versie (header + cache-busters in index.html). */
-const APP_VERSION = "4.5.0";
+const APP_VERSION = "4.5.1";
 
 /**
  * Conceptuele enumeraties (stringwaarden in de praktijk).
@@ -8226,6 +8226,8 @@ const MACHINE_SETTINGS_SCHEMA = [
   { key: "machineSizeY", formId: "machine-size-y", type: "number" },
   { key: "machineSizeZ", formId: "machine-size-z", type: "number" },
   { key: "machineMaxFeed", formId: "machine-max-feed", type: "number" },
+  { key: "spindleMinRpm", formId: "spindle-min-rpm", type: "number" },
+  { key: "spindleMaxRpm", formId: "spindle-max-rpm", type: "number" },
 ];
 
 /** Default waarden voor ontbrekende keys bij import. */
@@ -8248,6 +8250,8 @@ const MACHINE_SETTINGS_DEFAULTS = {
   machineSizeY: null,
   machineSizeZ: null,
   machineMaxFeed: null,
+  spindleMinRpm: null,
+  spindleMaxRpm: null,
 };
 
 const LAST_SETTINGS_STORAGE_KEY = "gcode-last-settings";
@@ -9457,6 +9461,8 @@ function saveLastSettings() {
       machineSizeY: toNumber(document.getElementById("machine-size-y")?.value),
       machineSizeZ: toNumber(document.getElementById("machine-size-z")?.value),
       machineMaxFeed: toNumber(document.getElementById("machine-max-feed")?.value),
+      spindleMinRpm: toNumber(document.getElementById("spindle-min-rpm")?.value),
+      spindleMaxRpm: toNumber(document.getElementById("spindle-max-rpm")?.value),
     };
     MACHINE_SETTINGS_SCHEMA.forEach(({ key, type }) => {
       const val = data[key];
@@ -9956,6 +9962,8 @@ function setupUI() {
         machineSizeY: toNumber(document.getElementById("machine-size-y")?.value),
         machineSizeZ: toNumber(document.getElementById("machine-size-z")?.value),
         machineMaxFeed: toNumber(document.getElementById("machine-max-feed")?.value),
+        spindleMinRpm: toNumber(document.getElementById("spindle-min-rpm")?.value),
+        spindleMaxRpm: toNumber(document.getElementById("spindle-max-rpm")?.value),
       };
       MACHINE_SETTINGS_SCHEMA.forEach(({ key, type }) => {
         const val = data[key];

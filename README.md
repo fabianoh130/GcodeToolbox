@@ -65,6 +65,11 @@ This project was created out of my own need for a practical toolbox, and I want 
 
 # Version
 
+## 4.5.1
+* The feed calculator now **recommends the rpm** from the workpiece material, tool diameter and tool material (carbide or HSS), limited by the spindle range and maximum feed of your machine. It used to start at a fixed 18000 rpm
+* Warning when the cutting speed is above the usual range
+* Spindle minimum and maximum in Machine settings
+
 ## 4.5.0
 New
 * **Check before download**: simulates the job and reports rapid moves through material, cutting below the stock, shapes that do not fit and jobs larger than the machine travel. Downloading with errors asks for confirmation

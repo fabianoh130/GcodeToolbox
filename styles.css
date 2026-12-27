@@ -2273,3 +2273,15 @@ body[data-theme="dark"] .generate-warning {
   gap: 8px;
   margin-top: 14px;
 }
+
+.tl-advice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.first-visit-modal .tl-advice p.tl-hint {
+  flex: 1;
+  margin: 0;
+  color: var(--text-main);
+}

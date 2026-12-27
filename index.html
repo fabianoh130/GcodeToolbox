@@ -5,14 +5,14 @@
   <title data-i18n="page.title">Gcode toolbox</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-  <link rel="stylesheet" href="styles.css?v=4.5.0" />
+  <link rel="stylesheet" href="styles.css?v=4.5.1" />
 </head>
 <body data-chain-mode="on">
   <div class="app">
     <header class="app-header">
       <div class="app-header-inner">
         <div>
-          <h1><span data-i18n="header.title">Gcode toolbox</span> <a href="https://github.com/fabianoh130/GcodeToolbox" target="_blank" rel="noopener noreferrer" class="app-version" data-i18n-title="header.checkForUpdates" title="Check for updates">v4.5.0</a></h1>
+          <h1><span data-i18n="header.title">Gcode toolbox</span> <a href="https://github.com/fabianoh130/GcodeToolbox" target="_blank" rel="noopener noreferrer" class="app-version" data-i18n-title="header.checkForUpdates" title="Check for updates">v4.5.1</a></h1>
         </div>
         <div class="settings-menu-wrapper">
           <button
@@ -1263,6 +1263,13 @@
           </select>
         </div>
         <div class="tl-field">
+          <label for="tl-cutter" data-i18n="tools.cutter">Freesmateriaal</label>
+          <select id="tl-cutter">
+            <option value="carbide" data-i18n="tools.cutterCarbide">Hardmetaal</option>
+            <option value="hss" data-i18n="tools.cutterHss">HSS</option>
+          </select>
+        </div>
+        <div class="tl-field">
           <label for="tl-diameter" data-i18n="tools.diameter">Diameter (mm)</label>
           <input id="tl-diameter" type="number" min="0" step="any" />
         </div>
@@ -1302,6 +1309,10 @@
         <div class="tl-field">
           <label for="tl-stepover" data-i18n="tools.stepover">Stepover (%)</label>
           <input id="tl-stepover" type="number" min="0" step="any" />
+        </div>
+        <div class="tl-field tl-field--wide tl-advice">
+          <p id="tl-rpm-advice" class="tl-hint" aria-live="polite"></p>
+          <button type="button" id="tl-rpm-use-btn" class="dxf-support-secondary-btn" data-i18n="tools.rpmUse">Overnemen</button>
         </div>
       </div>
       <div class="tl-result">
@@ -1399,6 +1410,14 @@
         <label class="field-label" for="machine-max-feed" data-i18n="machine.maxFeed">Maximale voeding (mm/min)</label>
         <input type="number" id="machine-max-feed" min="0" step="any" />
       </div>
+      <div class="field-row field-row--inline">
+        <label class="field-label" for="spindle-min-rpm" data-i18n="machine.spindleMin">Spindel minimaal (rpm)</label>
+        <input type="number" id="spindle-min-rpm" min="0" step="any" />
+      </div>
+      <div class="field-row field-row--inline">
+        <label class="field-label" for="spindle-max-rpm" data-i18n="machine.spindleMax">Spindel maximaal (rpm)</label>
+        <input type="number" id="spindle-max-rpm" min="0" step="any" />
+      </div>
       <div class="machine-settings-actions">
         <button type="button" id="machine-settings-close" class="first-visit-dismiss-btn" data-i18n="common.close">Close</button>
       </div>
@@ -1406,7 +1425,7 @@
   </div>
 
   <script src="vendor/opentype.min.js"></script>
-  <script src="svg-import.js?v=4.5.0"></script>
+  <script src="svg-import.js?v=4.5.1"></script>
   <script src="vendor/dxf-parser.js"></script>
   <script src="vendor/clipper.js"></script>
   <script src="https://storage.ko-fi.com/cdn/scripts/overlay-widget.js"></script>
@@ -1418,14 +1437,14 @@
       'floating-chat.donateButton.text-color': '#fff'
     });
   </script>
-  <script src="translations.js?v=4.5.0"></script>
+  <script src="translations.js?v=4.5.1"></script>
   <!-- Lettertype voor lettergravering, ingebakken zodat het ook via file:// werkt -->
-  <script src="font-base64.js?v=4.5.0"></script>
+  <script src="font-base64.js?v=4.5.1"></script>
   <script src="vendor/delaunator.min.js"></script>
-  <script src="toolpath-regions.js?v=4.5.0"></script>
-  <script src="job-check.js?v=4.5.0"></script>
-  <script src="tool-library.js?v=4.5.0"></script>
-  <script src="main.js?v=4.5.0"></script>
+  <script src="toolpath-regions.js?v=4.5.1"></script>
+  <script src="job-check.js?v=4.5.1"></script>
+  <script src="tool-library.js?v=4.5.1"></script>
+  <script src="main.js?v=4.5.1"></script>
 </body>
 </html>
 

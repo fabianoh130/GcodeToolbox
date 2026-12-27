@@ -72,3 +72,18 @@ Then optimize after validating motion in simulation and test cuts.
 ## Tool Library and Feed Calculator
 
 Feed = rpm x flutes x chip load. Settings are saved per tool and per material in this browser; use the settings export as a backup. The built-in starting values are a percentage of the tool diameter: always compare them with the manufacturer's chart.
+
+### Recommended Rpm
+
+Rpm = cutting speed (m/min) x 1000 / (3.14 x diameter in mm)
+
+| Material | Carbide | HSS |
+| --- | --- | --- |
+| Softwood, MDF | 450 m/min | 225 m/min |
+| Plywood | 425 m/min | 213 m/min |
+| Hardwood | 375 m/min | 188 m/min |
+| HDPE | 350 m/min | 175 m/min |
+| Acrylic | 300 m/min | 150 m/min |
+| Aluminium | 250 m/min | 125 m/min |
+
+These are guide values within the ranges published by BZT and Stepcraft. The result is limited to the spindle range and maximum feed in Machine settings (24000 rpm if no maximum is filled in). Your own materials use the hardwood value. Never exceed the maximum rpm marked on the tool.

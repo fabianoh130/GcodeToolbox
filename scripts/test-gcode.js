@@ -358,6 +358,19 @@ const tests = {
     assert.strictEqual(errors(toolpath, p, { stockX: 40 }), 1, "buiten materiaal");
     assert.strictEqual(errors(toolpath, p, { machineX: 40, machineZ: 12 }), 2, "machinebereik");
   },
+  "Aanbevolen toerental": () => {
+    const rpm = (d, material, limits, cutter = "carbide", chip = 0.1) => call("recommendRpm", { diameterMm: d, flutes: 2, cutter }, material, chip, limits);
+    assert.strictEqual(rpm(6, "hardwood").rpm, 19800); // 375 m/min
+    assert.strictEqual(rpm(6, "hardwood", {}, "hss").rpm, 9900);
+    assert.strictEqual(rpm(25, "softwood").rpm, 5700);
+    assert.strictEqual(rpm(6, "aluminium").rpm, 13200);
+    assert.deepStrictEqual([rpm(3, "softwood").rpm, rpm(3, "softwood").limit], [24000, "spindleMax"]);
+    assert.deepStrictEqual([rpm(3, "softwood", { maxRpm: 18000 }).rpm, rpm(25, "softwood", { minRpm: 8000 }).limit], [18000, "spindleMin"]);
+    const feed = rpm(6, "hardwood", { maxFeedMm: 2000 });
+    assert.deepStrictEqual([feed.rpm, feed.limit], [10000, "feed"]);
+    const s = call("suggestToolSettings", { diameterMm: 6, flutes: 2 }, "softwood", { maxFeedMm: 2000 });
+    assert(call("computeFeedMm", s.rpm, 2, s.chipMm) <= 2000);
+  },
   "Voedingcalculator en bibliotheek": () => {
     near([call("computeFeedMm", 18000, 2, 0.12)], [4320], 1e-6);
     assert.strictEqual(call("getDepthChipFactor", 6, 6), 1);
