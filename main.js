@@ -11797,7 +11797,9 @@ function setupUI() {
     const hasMoves = lastToolpath.moves.length > 0;
     if (playPauseBtn) {
       playPauseBtn.disabled = !hasMoves;
-      playPauseBtn.textContent = isPlaying ? t("preview.pause") : t("preview.play");
+      const playPauseLabel = document.getElementById("preview-play-pause-label");
+      if (playPauseLabel) playPauseLabel.textContent = isPlaying ? t("preview.pause") : t("preview.play");
+      playPauseBtn.classList.toggle("is-playing", isPlaying);
     }
     if (resetBtn) resetBtn.disabled = !hasMoves;
   }

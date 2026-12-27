@@ -70,6 +70,7 @@ This project was created out of my own need for a practical toolbox, and I want 
 * Warning when the cutting speed is above the usual range
 * Lighter starting values for cutters above 8 mm: chip load no longer grows and the depth per pass decreases
 * Spindle minimum and maximum in Machine settings
+* Fixed the squeezed Play and Reset buttons on small screens; both now have a clear icon
 
 ## 4.5.0
 New
